@@ -7,6 +7,7 @@ from ..models.schemas import LocationUpdatePayload, TelemetryPing
 from ..database import query_all, query_one, execute_commit
 from ..websocket.connection_manager import manager
 from ..services.geofence_service import check_geofence
+from ..services.email_service import trigger_geofence_breach_email
 
 router = APIRouter(prefix="", tags=["Real-Time Location Telemetry"])
 
@@ -233,6 +234,54 @@ async def update_location(payload: LocationUpdatePayload):
                     "check_out_time": now_str
                 }
             })
+
+        # Automatic Real-Time Incident Alert & SMTP Email Notification for Geofence Breach
+        geo_name = (target_geo.get("name") if target_geo else None) or "Assigned Geofence"
+        breach_dist = max(0.0, distance_to_target - float(target_geo.get("radius_meters") if target_geo else 100.0))
+        alert_id = f"alt-exit-{uuid.uuid4().hex[:8]}"
+        alert_title = f"🚨 GEOFENCE BREACH: {user_name} EXITED PERIMETER"
+        alert_desc = f"Personnel {user_name} ({user_id}) left designated perimeter '{geo_name}'. Departure distance: {breach_dist:.1f}m."
+
+        execute_commit(
+            """INSERT INTO alerts (id, user_id, user_name, officer_id, severity, alert_type, title, description, status, created_at)
+               VALUES (?, ?, ?, ?, 'CRITICAL', 'GEOFENCE_BREACH', ?, ?, 'ACTIVE', ?)""",
+            (alert_id, user_id, user_name, user_id, alert_title, alert_desc, now_str)
+        )
+
+        await manager.broadcast({
+            "type": "ALERT_NEW",
+            "event": "ALERT_NEW",
+            "data": {
+                "id": alert_id,
+                "user_id": user_id,
+                "user_name": user_name,
+                "officer_id": user_id,
+                "severity": "CRITICAL",
+                "alert_type": "GEOFENCE_BREACH",
+                "title": alert_title,
+                "description": alert_desc,
+                "status": "ACTIVE",
+                "created_at": now_str,
+                "latitude": latitude,
+                "longitude": longitude,
+                "distance_meters": breach_dist
+            }
+        })
+
+        try:
+            await trigger_geofence_breach_email(
+                person_name=user_name,
+                person_id=user_id,
+                department=user_dept,
+                geofence_name=geo_name,
+                distance_meters=breach_dist,
+                latitude=latitude,
+                longitude=longitude,
+                timestamp_str=now_str
+            )
+        except Exception as em_err:
+            print(f"[SMTP DISPATCH WARNING] Could not send breach email: {em_err}")
+
     else:
         attendance_status = "OUTSIDE"
 
@@ -619,6 +668,16 @@ async def record_geofence_exit(request: Request):
         (user_id, lat, lng, accuracy, now_str, geofence_id, now_str)
     )
 
+    # Create GEOFENCE_BREACH alert and trigger real-time email
+    alert_id = f"alt-exit-{uuid.uuid4().hex[:8]}"
+    alert_title = f"🚨 GEOFENCE EXIT: Officer {user_id}"
+    alert_desc = f"Officer {user_id} posted exit boundary event for geofence '{geofence_name}'."
+    execute_commit(
+        """INSERT INTO alerts (id, user_id, user_name, officer_id, severity, alert_type, title, description, status, created_at)
+           VALUES (?, ?, ?, ?, 'CRITICAL', 'GEOFENCE_BREACH', ?, ?, 'ACTIVE', ?)""",
+        (alert_id, user_id, f"Officer {user_id}", user_id, alert_title, alert_desc, now_str)
+    )
+
     try:
         await manager.broadcast({
             "type": "GEOFENCE_EXIT",
@@ -631,8 +690,41 @@ async def record_geofence_exit(request: Request):
                 "timestamp": now_str
             }
         })
+        await manager.broadcast({
+            "type": "ALERT_NEW",
+            "event": "ALERT_NEW",
+            "data": {
+                "id": alert_id,
+                "user_id": user_id,
+                "user_name": f"Officer {user_id}",
+                "officer_id": user_id,
+                "severity": "CRITICAL",
+                "alert_type": "GEOFENCE_BREACH",
+                "title": alert_title,
+                "description": alert_desc,
+                "status": "ACTIVE",
+                "created_at": now_str,
+                "latitude": lat,
+                "longitude": lng
+            }
+        })
     except Exception:
         pass
+
+    try:
+        await trigger_geofence_breach_email(
+            person_name=f"Officer {user_id}",
+            person_id=user_id,
+            department="Field Operations Unit",
+            geofence_name=geofence_name,
+            distance_meters=25.0,
+            latitude=lat,
+            longitude=lng,
+            timestamp_str=now_str
+        )
+    except Exception as em_err:
+        print(f"[SMTP EXIT DISPATCH WARNING] {em_err}")
+
 
     return {
         "status": "success",

@@ -154,7 +154,21 @@ export const MonitoringProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setUsers([]);
       }
       if (Array.isArray(geoList) && geoList.length > 0) {
-        setGeofences(geoList);
+        const normalizedGeos = geoList.map((g: any) => {
+          const lat = Number(g.center_latitude ?? g.latitude);
+          const lng = Number(g.center_longitude ?? g.longitude);
+          const radius = Number(g.radius_meters ?? g.radius ?? 150);
+          return {
+            ...g,
+            center_latitude: isNaN(lat) ? 11.0168 : lat,
+            center_longitude: isNaN(lng) ? 76.9558 : lng,
+            radius_meters: isNaN(radius) ? 150 : radius,
+            latitude: isNaN(lat) ? 11.0168 : lat,
+            longitude: isNaN(lng) ? 76.9558 : lng,
+            radius: isNaN(radius) ? 150 : radius,
+          };
+        });
+        setGeofences(normalizedGeos);
       } else {
         setGeofences([]);
       }

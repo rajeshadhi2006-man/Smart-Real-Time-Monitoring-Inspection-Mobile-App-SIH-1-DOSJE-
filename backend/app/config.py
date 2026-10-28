@@ -97,6 +97,19 @@ FRAME_SKIP = int(os.getenv("FRAME_SKIP", "0"))
 # ArcFace MobileFaceNet ONNX Model Path
 ARCFACE_MODEL_PATH = os.getenv("ARCFACE_MODEL_PATH", "")
 
+# Real-Time SMTP Email Notification Configuration for Geofence Breaches
+SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "rajeshadhi2006@gmail.com")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", os.getenv("SMTP_APP_PASSWORD", ""))
+SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", os.getenv("SMTP_USER", "rajeshadhi2006@gmail.com"))
+SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME", "MoSJE Nirikshan Security Dispatch")
+SMTP_TO_EMAIL = os.getenv("SMTP_TO_EMAIL", "rajesh.s.iot..2025@snsct.org")
+SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() in ("true", "1", "yes")
+SMTP_ENABLED = os.getenv("SMTP_ENABLED", "true").lower() in ("true", "1", "yes")
+SMTP_COOLDOWN_SECONDS = int(os.getenv("SMTP_COOLDOWN_SECONDS", "120"))  # Debounce breach emails per user (2 mins)
+
+
 
 
 

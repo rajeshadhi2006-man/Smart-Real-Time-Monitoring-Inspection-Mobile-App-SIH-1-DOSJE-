@@ -19,13 +19,6 @@ def get_geofences():
     geos = query_all("""
         SELECT 
             g.*,
-            COALESCE(g.area_name, g.name) as area_name,
-            COALESCE(g.latitude, g.center_latitude) as latitude,
-            COALESCE(g.longitude, g.center_longitude) as longitude,
-            COALESCE(g.radius, g.radius_meters) as radius,
-            COALESCE(g.center_latitude, g.latitude) as center_latitude,
-            COALESCE(g.center_longitude, g.longitude) as center_longitude,
-            COALESCE(g.radius_meters, g.radius) as radius_meters,
             p.full_name as person_name,
             p.employee_id as employee_id,
             p.role as person_role,
@@ -34,7 +27,37 @@ def get_geofences():
         LEFT JOIN persons p ON g.person_id = p.person_id OR g.person_id = p.employee_id
         ORDER BY g.created_at DESC
     """)
-    return geos
+    result = []
+    for g in geos:
+        d = dict(g)
+        lat = d.get("center_latitude") if d.get("center_latitude") is not None else d.get("latitude")
+        lng = d.get("center_longitude") if d.get("center_longitude") is not None else d.get("longitude")
+        rad = d.get("radius_meters") if d.get("radius_meters") is not None else d.get("radius", 150.0)
+        
+        if lat is not None:
+            try:
+                f_lat = float(lat)
+                d["center_latitude"] = f_lat
+                d["latitude"] = f_lat
+            except (ValueError, TypeError):
+                pass
+        if lng is not None:
+            try:
+                f_lng = float(lng)
+                d["center_longitude"] = f_lng
+                d["longitude"] = f_lng
+            except (ValueError, TypeError):
+                pass
+        if rad is not None:
+            try:
+                f_rad = float(rad)
+                d["radius_meters"] = f_rad
+                d["radius"] = f_rad
+            except (ValueError, TypeError):
+                pass
+        d["area_name"] = d.get("area_name") or d.get("name") or "Operational Perimeter"
+        result.append(d)
+    return result
 
 def _resolve_geofence(target_id: Optional[str] = None):
     """Internal helper to resolve assigned geofence for any target identifier."""

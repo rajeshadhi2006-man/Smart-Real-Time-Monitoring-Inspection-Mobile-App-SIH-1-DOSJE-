@@ -53,30 +53,35 @@ export function useLiveLocations() {
       cancelAnimationFrame(animationFramesRef.current[userId]);
     }
 
+    let lastDispatchTime = 0;
     const step = (now: number) => {
       const elapsed = now - startTime;
       const progress = Math.min(elapsed / durationMs, 1.0);
-      
-      // Smooth cubic ease-out curve
-      const ease = 1 - Math.pow(1 - progress, 3);
 
-      const currentLat = startLat + (targetLat - startLat) * ease;
-      const currentLng = startLng + (targetLng - startLng) * ease;
-      
-      // Shortest angle rotation
-      let diffHeading = (targetHeading - startHeading) % 360;
-      if (diffHeading > 180) diffHeading -= 360;
-      if (diffHeading < -180) diffHeading += 360;
-      const currentHeading = startHeading + diffHeading * ease;
+      // Throttle React state dispatch to ~10fps (every 90ms) or completion to eliminate re-render lag
+      if (now - lastDispatchTime >= 90 || progress >= 1.0) {
+        lastDispatchTime = now;
+        // Smooth cubic ease-out curve
+        const ease = 1 - Math.pow(1 - progress, 3);
 
-      setAnimatedCoords((prevAnim) => ({
-        ...prevAnim,
-        [userId]: {
-          lat: currentLat,
-          lng: currentLng,
-          heading: (currentHeading + 360) % 360,
-        },
-      }));
+        const currentLat = startLat + (targetLat - startLat) * ease;
+        const currentLng = startLng + (targetLng - startLng) * ease;
+        
+        // Shortest angle rotation
+        let diffHeading = (targetHeading - startHeading) % 360;
+        if (diffHeading > 180) diffHeading -= 360;
+        if (diffHeading < -180) diffHeading += 360;
+        const currentHeading = startHeading + diffHeading * ease;
+
+        setAnimatedCoords((prevAnim) => ({
+          ...prevAnim,
+          [userId]: {
+            lat: currentLat,
+            lng: currentLng,
+            heading: (currentHeading + 360) % 360,
+          },
+        }));
+      }
 
       if (progress < 1.0) {
         animationFramesRef.current[userId] = requestAnimationFrame(step);
@@ -162,7 +167,13 @@ export function useLiveLocations() {
       setUsersMap(map);
       setHistoryMap(hMap);
       setAnimatedCoords(initialAnim);
-      setGeofences(geoData);
+      const normalizedGeos = (geoData || []).map((g: any) => ({
+        ...g,
+        center_latitude: Number(g.center_latitude ?? g.latitude),
+        center_longitude: Number(g.center_longitude ?? g.longitude),
+        radius_meters: Number(g.radius_meters ?? g.radius ?? 150),
+      }));
+      setGeofences(normalizedGeos);
       setLastSyncTime(new Date());
     } catch (err) {
       console.warn('[useLiveLocations] Real-time sync warning:', err);
@@ -202,7 +213,13 @@ export function useLiveLocations() {
           msg.data.locations.forEach((loc: UserLocation) => handleLocationUpdate(loc));
         }
         if (msg.data && msg.data.geofences) {
-          setGeofences(msg.data.geofences);
+          const normalizedGeos = (msg.data.geofences || []).map((g: any) => ({
+            ...g,
+            center_latitude: Number(g.center_latitude ?? g.latitude),
+            center_longitude: Number(g.center_longitude ?? g.longitude),
+            radius_meters: Number(g.radius_meters ?? g.radius ?? 150),
+          }));
+          setGeofences(normalizedGeos);
         }
       } else if (eventType === 'PERSON_ENROLLED' || eventType === 'USER_ENROLLED') {
         // Immediate real-time sync when a person is enrolled anywhere
@@ -311,6 +328,7 @@ export function useLiveLocations() {
         (loc) => {
           setIsBrowserGpsActive(true);
           handleLocationUpdate(loc);
+          selectUser(userId, true);
         },
         (err) => {
           setGpsErrorMessage(err);
@@ -318,7 +336,7 @@ export function useLiveLocations() {
         }
       );
     }
-  }, [isBrowserGpsActive, handleLocationUpdate]);
+  }, [isBrowserGpsActive, handleLocationUpdate, selectUser]);
 
   const toggleSimulation = useCallback((userId = 'USER001') => {
     if (isSimulating) {

@@ -31,11 +31,13 @@ def get_assignments(
     email: Optional[str] = Query(None)
 ):
     """Returns all assignments or filtered by user_id/officer_id/email with rich metadata."""
-    target_id = (officer_id or user_id or email or "").strip()
-    if hasattr(target_id, "default"):
-        target_id = target_id.default
+    oid = officer_id if isinstance(officer_id, str) else None
+    uid = user_id if isinstance(user_id, str) else None
+    em = email if isinstance(email, str) else None
+    target_id = (oid or uid or em or "").strip()
     if target_id and (target_id.lower() == "none" or target_id == "null"):
         target_id = ""
+
 
     sql = """
         SELECT 

@@ -34,6 +34,7 @@ from .routers.cctv import router as cctv_router
 from .routers.inspections import router as inspections_router
 from .routers.anomalies import router as anomalies_router
 from .routers.random_verification import router as random_verification_router
+from .routers.smtp import router as smtp_router
 
 logger = logging.getLogger("main")
 
@@ -87,6 +88,7 @@ app.include_router(cctv_router)
 app.include_router(inspections_router)
 app.include_router(anomalies_router)
 app.include_router(random_verification_router)
+app.include_router(smtp_router)
 
 # ========================================================================
 # STARTUP EVENT

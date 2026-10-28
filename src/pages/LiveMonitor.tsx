@@ -330,7 +330,7 @@ export const LiveMonitor: React.FC = () => {
         </div>
       )}
 
-      {/* Main Split Interface: 70% OpenStreetMap Map + 30% Active Users List */}
+      {/* Main Split Interface: 70% Google Maps Command Display + 30% Active Users List */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-[calc(100vh-14rem)] min-h-[580px]">
         {/* Left Map View: 65% - 70% (8 Cols on Desktop) */}
         <div className="lg:col-span-8 h-full">
@@ -655,7 +655,7 @@ await supabase.from('location_updates').insert({
         isOpen={isPhoneModalOpen}
         onClose={() => setIsPhoneModalOpen(false)}
         title="Connect Physical Smartphone to Live Map"
-        subtitle="Stream real physical phone GPS directly to this OpenStreetMap dashboard"
+        subtitle="Stream real physical phone GPS directly to this Google Maps dashboard"
         maxWidth="md"
       >
         <div className="space-y-4 text-xs">
