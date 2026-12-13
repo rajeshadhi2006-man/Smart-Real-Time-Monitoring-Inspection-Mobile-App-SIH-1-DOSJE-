@@ -260,7 +260,7 @@ async def create_user(req: UserCreateRequest):
             "is_active": True,
             "created_at": now_str,
             "updated_at": now_str
-        })
+        }, on_conflict="officer_id")
         execute_supabase_upsert("users", {
             "user_id": u_id,
             "full_name": req.full_name.strip(),
@@ -272,7 +272,7 @@ async def create_user(req: UserCreateRequest):
             "status": "online",
             "created_at": now_str,
             "updated_at": now_str
-        })
+        }, on_conflict="user_id")
     except Exception as e:
         print(f"[Supabase Sync Error] Failed to sync user to Supabase: {e}")
 
@@ -427,7 +427,7 @@ def update_user(user_id: str, req: UserUpdateRequest):
             "designation": desig_val,
             "role": role_val,
             "updated_at": now_str
-        })
+        }, on_conflict="officer_id")
         execute_supabase_upsert("users", {
             "user_id": u_id,
             "full_name": full_name_val,
@@ -438,7 +438,7 @@ def update_user(user_id: str, req: UserUpdateRequest):
             "role": role_val,
             "status": status_val,
             "updated_at": now_str
-        })
+        }, on_conflict="user_id")
     except Exception as e:
         print(f"[Supabase Sync Error] Failed to update user in Supabase: {e}")
 

@@ -8,6 +8,9 @@ DB_PATH = DATABASE_PATH
 _db_lock = threading.Lock()
 
 def get_connection():
+    db_dir = os.path.dirname(os.path.abspath(DB_PATH))
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=60.0, check_same_thread=False)
     conn.execute("PRAGMA busy_timeout=60000;")
     conn.row_factory = sqlite3.Row
@@ -17,12 +20,13 @@ def init_db():
     with _db_lock:
         conn = get_connection()
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
-        except Exception:
-            pass
-        cursor = conn.cursor()
+            try:
+                conn.execute("PRAGMA journal_mode=WAL;")
+            except Exception:
+                pass
+            cursor = conn.cursor()
 
-    cursor.executescript("""
+            cursor.executescript("""
     -- 0. Unified Persons Enrollment (Master Enrolled Person Table)
     CREATE TABLE IF NOT EXISTS persons (
         person_id TEXT PRIMARY KEY,
@@ -506,82 +510,83 @@ def init_db():
     );
     """)
 
-    # Column migrations for existing tables
-    cursor.execute("PRAGMA table_info(users)")
-    user_cols = [row[1] for row in cursor.fetchall()]
-    if "email" not in user_cols:
-        try:
-            cursor.execute("ALTER TABLE users ADD COLUMN email TEXT")
-        except Exception:
-            pass
-    if "phone" not in user_cols:
-        try:
-            cursor.execute("ALTER TABLE users ADD COLUMN phone TEXT")
-        except Exception:
-            pass
-    if "designation" not in user_cols:
-        try:
-            cursor.execute("ALTER TABLE users ADD COLUMN designation TEXT DEFAULT 'Field Personnel'")
-        except Exception:
-            pass
+            # Column migrations for existing tables
+            cursor.execute("PRAGMA table_info(users)")
+            user_cols = [row[1] for row in cursor.fetchall()]
+            if "email" not in user_cols:
+                try:
+                    cursor.execute("ALTER TABLE users ADD COLUMN email TEXT")
+                except Exception:
+                    pass
+            if "phone" not in user_cols:
+                try:
+                    cursor.execute("ALTER TABLE users ADD COLUMN phone TEXT")
+                except Exception:
+                    pass
+            if "designation" not in user_cols:
+                try:
+                    cursor.execute("ALTER TABLE users ADD COLUMN designation TEXT DEFAULT 'Field Personnel'")
+                except Exception:
+                    pass
 
-    cursor.execute("PRAGMA table_info(geofence_assignments)")
-    ga_cols = [row[1] for row in cursor.fetchall()]
-    for col in ["officer_id", "assignment_name", "status", "created_at"]:
-        if col not in ga_cols:
-            try:
-                cursor.execute(f"ALTER TABLE geofence_assignments ADD COLUMN {col} TEXT")
-            except Exception:
-                pass
+            cursor.execute("PRAGMA table_info(geofence_assignments)")
+            ga_cols = [row[1] for row in cursor.fetchall()]
+            for col in ["officer_id", "assignment_name", "status", "created_at"]:
+                if col not in ga_cols:
+                    try:
+                        cursor.execute(f"ALTER TABLE geofence_assignments ADD COLUMN {col} TEXT")
+                    except Exception:
+                        pass
 
-    cursor.execute("PRAGMA table_info(geofences)")
-    geo_cols = [row[1] for row in cursor.fetchall()]
-    for col, col_type in [
-        ("person_id", "TEXT"),
-        ("area_name", "TEXT"),
-        ("latitude", "REAL"),
-        ("longitude", "REAL"),
-        ("radius", "REAL"),
-        ("start_time", "TEXT"),
-        ("end_time", "TEXT"),
-        ("status", "TEXT DEFAULT 'ACTIVE'"),
-    ]:
-        if col not in geo_cols:
-            try:
-                cursor.execute(f"ALTER TABLE geofences ADD COLUMN {col} {col_type}")
-            except Exception:
-                pass
+            cursor.execute("PRAGMA table_info(geofences)")
+            geo_cols = [row[1] for row in cursor.fetchall()]
+            for col, col_type in [
+                ("person_id", "TEXT"),
+                ("area_name", "TEXT"),
+                ("latitude", "REAL"),
+                ("longitude", "REAL"),
+                ("radius", "REAL"),
+                ("start_time", "TEXT"),
+                ("end_time", "TEXT"),
+                ("status", "TEXT DEFAULT 'ACTIVE'"),
+            ]:
+                if col not in geo_cols:
+                    try:
+                        cursor.execute(f"ALTER TABLE geofences ADD COLUMN {col} {col_type}")
+                    except Exception:
+                        pass
 
-    cursor.execute("PRAGMA table_info(attendance)")
-    att_cols = [row[1] for row in cursor.fetchall()]
-    for col, col_type in [
-        ("person_id", "TEXT"),
-        ("geofence_id", "TEXT"),
-        ("entry_time", "TEXT"),
-        ("exit_time", "TEXT"),
-        ("current_latitude", "REAL"),
-        ("current_longitude", "REAL"),
-        ("gps_status", "TEXT DEFAULT 'INSIDE'"),
-        ("face_status", "TEXT DEFAULT 'PENDING'"),
-        ("voice_status", "TEXT DEFAULT 'NOT_ENABLED'"),
-        ("verification_status", "TEXT DEFAULT 'PENDING'"),
-    ]:
-        if col not in att_cols:
-            try:
-                cursor.execute(f"ALTER TABLE attendance ADD COLUMN {col} {col_type}")
-            except Exception:
-                pass
+            cursor.execute("PRAGMA table_info(attendance)")
+            att_cols = [row[1] for row in cursor.fetchall()]
+            for col, col_type in [
+                ("person_id", "TEXT"),
+                ("geofence_id", "TEXT"),
+                ("entry_time", "TEXT"),
+                ("exit_time", "TEXT"),
+                ("current_latitude", "REAL"),
+                ("current_longitude", "REAL"),
+                ("gps_status", "TEXT DEFAULT 'INSIDE'"),
+                ("face_status", "TEXT DEFAULT 'PENDING'"),
+                ("voice_status", "TEXT DEFAULT 'NOT_ENABLED'"),
+                ("verification_status", "TEXT DEFAULT 'PENDING'"),
+            ]:
+                if col not in att_cols:
+                    try:
+                        cursor.execute(f"ALTER TABLE attendance ADD COLUMN {col} {col_type}")
+                    except Exception:
+                        pass
 
-    cursor.execute("PRAGMA table_info(verification_results)")
-    vr_cols = [row[1] for row in cursor.fetchall()]
-    if "geofence_id" not in vr_cols:
-        try:
-            cursor.execute("ALTER TABLE verification_results ADD COLUMN geofence_id TEXT")
-        except Exception:
-            pass
+            cursor.execute("PRAGMA table_info(verification_results)")
+            vr_cols = [row[1] for row in cursor.fetchall()]
+            if "geofence_id" not in vr_cols:
+                try:
+                    cursor.execute("ALTER TABLE verification_results ADD COLUMN geofence_id TEXT")
+                except Exception:
+                    pass
 
-    conn.commit()
-    conn.close()
+            conn.commit()
+        finally:
+            conn.close()
 
 def query_all(query: str, params: tuple = ()) -> List[Dict[str, Any]]:
     conn = get_connection()

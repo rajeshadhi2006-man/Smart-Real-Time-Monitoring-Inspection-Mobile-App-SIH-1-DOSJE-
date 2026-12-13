@@ -1,6 +1,11 @@
 import os
+import sys
+import secrets
+import logging
 from typing import List
 from dotenv import load_dotenv
+
+logger = logging.getLogger("config")
 
 # Load .env file from candidate directories (root or backend)
 for env_candidate in [
@@ -15,8 +20,14 @@ for env_candidate in [
 PORT = int(os.getenv("PORT", "8000"))
 HOST = os.getenv("HOST", "0.0.0.0")
 DEBUG = os.getenv("DEBUG", "false").lower() in ("true", "1", "yes")
+ENVIRONMENT = os.getenv("ENVIRONMENT", "production" if os.getenv("RENDER", "").lower() == "true" else ("development" if DEBUG else "development")).lower()
+IS_PRODUCTION = ENVIRONMENT == "production" or os.getenv("RENDER", "").lower() == "true"
+ALLOW_DEV_AUTH_BYPASS = (
+    not IS_PRODUCTION
+    and os.getenv("ALLOW_DEV_AUTH_BYPASS", "false").lower() in ("true", "1", "yes")
+)
 
-# Public Facing URLs (Cloudflare Pages Frontend & Public API Backend)
+# Public Facing URLs (Vercel / Cloudflare Pages Frontend & Public API Backend)
 FRONTEND_URL = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
 PUBLIC_API_URL = os.getenv("PUBLIC_API_URL", "").strip().rstrip("/")
 
@@ -26,11 +37,17 @@ DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./backend/sih_database.db")
 DATABASE_PATH = os.getenv("DATABASE_PATH", os.path.join(os.path.dirname(os.path.dirname(__file__)), "sih_database.db"))
 
 # JWT & Authentication
-JWT_SECRET = os.getenv("JWT_SECRET", "sih-national-command-secret-key-998877")
+_raw_jwt_secret = os.getenv("JWT_SECRET", "").strip()
+if not _raw_jwt_secret:
+    if IS_PRODUCTION and "pytest" not in sys.modules:
+        raise RuntimeError("JWT_SECRET environment variable must be set in production.")
+    _raw_jwt_secret = secrets.token_urlsafe(32)
+    logger.warning("JWT_SECRET not set; using an ephemeral secret for non-production runtime.")
+JWT_SECRET = _raw_jwt_secret
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440")) # 24 hours
 
-# CORS - Secure Configuration for Cloudflare Pages and Local Development
+# CORS - Secure Configuration for Vercel, Cloudflare Pages, and Local Development
 # Default allowed origins for local dev and preview
 _default_origins = [
     "http://localhost:5173",
@@ -53,7 +70,7 @@ _all_origins = set(_default_origins + parsed_origins)
 if FRONTEND_URL:
     _all_origins.add(FRONTEND_URL)
 CORS_ORIGINS: List[str] = list(_all_origins)
-CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX", r"https://.*(\.pages\.dev|\.vercel\.app)")
+CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX", r"^https://.*\.(pages\.dev|vercel\.app)$")
 
 # Telemetry & Thresholds
 OFFLINE_TIMEOUT_SECONDS = int(os.getenv("OFFLINE_TIMEOUT_SECONDS", "30"))
@@ -62,12 +79,12 @@ DEFAULT_VOICE_THRESHOLD = float(os.getenv("DEFAULT_VOICE_THRESHOLD", "80.0"))
 DEFAULT_GPS_TOLERANCE_METERS = float(os.getenv("DEFAULT_GPS_TOLERANCE_METERS", "30.0"))
 
 # Supabase Shared Database Configuration
-SUPABASE_URL = os.getenv("SUPABASE_URL", os.getenv("VITE_SUPABASE_URL", "https://ctmkpwwbdexwkakuqpat.supabase.co"))
-SUPABASE_KEY = os.getenv("SUPABASE_KEY", os.getenv("VITE_SUPABASE_ANON_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImN0bWtwd3diZGV4d2tha3VxcGF0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg2MDk4MDAsImV4cCI6MjEwNDE4NTgwMH0.ilxOvgsxXQoD3Rh6pZgmfiEMET5u3RtS-B0W_kOEhLU"))
-SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+SUPABASE_URL = os.getenv("SUPABASE_URL", os.getenv("VITE_SUPABASE_URL", "")).strip()
+SUPABASE_KEY = os.getenv("SUPABASE_KEY", os.getenv("VITE_SUPABASE_ANON_KEY", "")).strip()
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 
 # Real-Time CCTV & YOLO11 Configuration
-CCTV_SOURCE_URL = os.getenv("CCTV_SOURCE_URL", "0") # Default: 0 (local camera/webcam fallback or dynamic stream)
+CCTV_SOURCE_URL = os.getenv("CCTV_SOURCE_URL", "ingest" if IS_PRODUCTION else "0") # Default: 'ingest' in cloud, '0' locally
 
 def _resolve_model_path() -> str:
     env_path = os.getenv("YOLO_MODEL_PATH", "yolo11n.pt")

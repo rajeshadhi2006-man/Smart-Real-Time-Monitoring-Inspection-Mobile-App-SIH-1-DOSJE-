@@ -26,7 +26,7 @@ import {
 import { getSupabaseClient } from '../lib/supabase';
 import { formatCoordinates } from '../lib/geofence';
 import { apiSendTelemetry } from '../lib/api';
-import { uploadCCTVFrame, CCTVFrameData } from '../api/cctv';
+import { uploadCCTVFrame, CCTVFrameData, getCCTVWebSocketUrl } from '../api/cctv';
 import { personsApi, Person } from '../api/persons';
 
 export const MobileTransmitter: React.FC = () => {
@@ -370,8 +370,7 @@ export const MobileTransmitter: React.FC = () => {
   // -------------------------------------------------------------
   const setupCCTVWebSocket = () => {
     if (cctvWsRef.current && cctvWsRef.current.readyState === WebSocket.OPEN) return;
-    const host = window.location.hostname || 'localhost';
-    const wsUrl = `ws://${host}:8000/ws/cctv/${cameraId}`;
+    const wsUrl = getCCTVWebSocketUrl(cameraId);
 
     try {
       const ws = new WebSocket(wsUrl);

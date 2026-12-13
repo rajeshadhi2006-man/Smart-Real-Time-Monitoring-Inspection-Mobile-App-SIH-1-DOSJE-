@@ -117,17 +117,15 @@ export async function fetchNetworkInfo(): Promise<NetworkInfo> {
     const res = await axios.get(`${API_BASE_URL}/api/cctv/network-info`);
     return res.data;
   } catch (err) {
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173';
-    const wsProto = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = typeof window !== 'undefined' ? window.location.host : 'localhost:8000';
+    const cleanHost = API_BASE_URL.replace(/^https?:\/\//, '').replace(/\/+$/, '');
     return {
-      local_ip: host,
+      local_ip: cleanHost,
       frontend_port: 5173,
       backend_port: 8000,
-      current_source_url: '0',
+      current_source_url: 'ingest',
       status: 'OFFLINE',
-      ws_url: `${wsProto}//${host}/ws/cctv/CCTV-01`,
-      stream_url: `${origin}/api/cctv/CCTV-01/stream`,
+      ws_url: getCCTVWebSocketUrl('CCTV-01'),
+      stream_url: getCCTVStreamUrl('CCTV-01'),
     };
   }
 }

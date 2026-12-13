@@ -1,92 +1,88 @@
-# 🚀 24/7 Cloud Deployment Guide: Vercel (Frontend) + Render (Backend)
+# 24/7 Cloud Deployment Guide: Vercel (Frontend) + Render (Backend)
 
-This setup keeps your **MoSJE Nirikshan National Command Center** always online 24/7, even when your computer is completely turned off.
+This guide covers deploying the **MoSJE Nirikshan National Command Center** (`deployment/production` branch) with **Vercel** for the React + Vite dashboard and **Render** for the FastAPI + YOLO11 + ArcFace backend.
 
 ---
 
 ## Architecture Overview
 
 ```
-             ┌─────────────────────────┐
-             │       🌐 USER BROWSER    │
-             └────────────┬────────────┘
-                          │
-          ┌───────────────┴───────────────┐
-          ▼                               ▼
-  ┌───────────────┐               ┌───────────────┐
-  │   ▲ VERCEL    │  API / WSS    │   ☁️ RENDER    │
-  │ React + Vite  ├──────────────►│ FastAPI Backend│
-  │ Web Dashboard │               │ (Docker + YOLO)│
-  └───────────────┘               └───────┬───────┘
-                                          │
-                                  ┌───────┴───────┐
-                                  ▼               ▼
-                          ┌───────────────┐ ┌───────────────┐
-                          │   🛡️ SUPABASE  │ │  ⚡ YOLO11 AI  │
-                          │ PostgreSQL DB │ │ Object Detect │
-                          └───────────────┘ └───────────────┘
+                    +-----------------------------+
+                    |         USER BROWSER        |
+                    +--------------+--------------+
+                                   |
+           +-----------------------+-----------------------+
+           v                                               v
++---------------------+                         +---------------------+
+|       VERCEL        |   HTTPS REST / WSS      |       RENDER        |
+| React + Vite SPA    +------------------------>+ FastAPI Backend     |
+| (vercel.json)       |                         | (backend/Dockerfile |
++---------------------+                         |  --workers 1)       |
+                                                +----------+----------+
+                                                           |
+                                   +-----------------------+-----------------------+
+                                   v                       v                       v
+                        +--------------------+  +--------------------+  +--------------------+
+                        | RENDER DISK (/var/ |  |     SUPABASE       |  |  YOLO11 + ArcFace  |
+                        | data/sih_database) |  |  PostgreSQL Cloud  |  |  (CPU Inference)   |
+                        +--------------------+  +--------------------+  +--------------------+
 ```
 
 ---
 
-## Step 1: Deploy Backend to Render (100% Free)
+## Step 1: Deploy Backend to Render (Docker + Persistent Disk)
 
-Render runs your FastAPI + YOLO11 Python telemetry engine inside an optimized Docker container.
+Render builds `backend/Dockerfile` with repository root `.` as the Docker build context (configured in `render.yaml`).
 
-### 1.1 Push Code to GitHub
-If you haven't pushed this project to GitHub yet:
-1. Open your terminal in `d:\ALL PROJECT\SIH WEB`.
-2. Run:
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial commit with Render and Vercel cloud deployment config"
-   ```
-3. Create a new repository on [github.com/new](https://github.com/new) (e.g. `sih-nirikshan`).
-4. Link and push your repository:
-   ```bash
-   git remote add origin https://github.com/snsraj2006-hub/sih-nirikshan.git
-   git branch -M main
-   git push -u origin main
-   ```
-
-### 1.2 Create Web Service on Render
-1. Go to [dashboard.render.com](https://dashboard.render.com) and sign in.
-2. Click **New +** $\rightarrow$ **Web Service**.
-3. Connect your GitHub repository (`sih-nirikshan`).
-4. Render will automatically detect the settings from [`render.yaml`](file:///d:/ALL%20PROJECT/SIH%20WEB/render.yaml):
-   - **Language / Runtime**: `Docker`
+### 1.1 Create Web Service via Blueprint (`render.yaml`)
+1. Push the `deployment/production` branch to GitHub.
+2. In [dashboard.render.com](https://dashboard.render.com), click **New +** -> **Blueprint** (or **Web Service**) and select branch `deployment/production`.
+3. Verify the Render settings from `render.yaml`:
+   - **Runtime**: `Docker`
    - **Dockerfile Path**: `./backend/Dockerfile`
    - **Docker Build Context**: `.`
-   - **Plan**: `Free`
-5. Click **Deploy Web Service**.
-6. Render will build the container and deploy it.
-7. Once deployed, Render provides your public backend URL (e.g., `https://sih-command-backend.onrender.com`).
-   *Test it by opening: `https://your-service.onrender.com/health` (should return `{"status": "ok"}`).*
+   - **Plan**: `standard` (2 GB RAM recommended for PyTorch + YOLO11n + ONNX Runtime + OpenCV; required for Persistent Disk attachment)
+   - **Persistent Disk**: `sih-sqlite-data` mounted at `/var/data` (`1 GB`)
+   - **Health Check Path**: `/health`
+
+### 1.2 Required Render Environment Variables
+Set the `sync: false` secrets and URLs in Render's Environment tab (never commit real secrets to Git):
+- `SUPABASE_URL`: Your Supabase project URL
+- `SUPABASE_KEY`: Your Supabase anon/public key
+- `SUPABASE_SERVICE_ROLE_KEY`: Your Supabase service-role key (backend only)
+- `FRONTEND_URL`: Your Vercel production URL (e.g., `https://your-app.vercel.app`)
+- `PUBLIC_API_URL`: Your Render service URL (e.g., `https://sih-command-backend.onrender.com`)
+- `CORS_ORIGINS`: Comma-separated custom frontend domains if using a custom domain
+- `JWT_SECRET`: Auto-generated by Render (`generateValue: true`) or set to a 32+ byte random string
+- `DATABASE_MODE`: `supabase`
+- `DATABASE_PATH`: `/var/data/sih_database.db`
+- `CCTV_SOURCE_URL`: `ingest` (or an `rtsp://` stream URL reachable from Render)
+- Optional integrations: `GEMINI_API_KEY`, `TWILIO_*`, `EXOTEL_*`
+
+Verify deployment by opening `https://<your-render-service>.onrender.com/health`.
 
 ---
 
-## Step 2: Deploy Frontend to Vercel (100% Free)
+## Step 2: Deploy Frontend to Vercel
 
-Because you are already logged in to Vercel as `rajeshadhi2006-man`, deployment takes less than 60 seconds!
+### 2.1 Required Vercel Environment Variables
+In your Vercel Project Settings -> Environment Variables (Production & Preview), configure:
+- `VITE_API_BASE_URL` = `https://<your-render-service>.onrender.com`
+- `VITE_SUPABASE_URL` = Your Supabase project URL
+- `VITE_SUPABASE_ANON_KEY` = Your Supabase anon/public key
+- `VITE_DEMO_MODE` = `false`
 
-### Option A: One-Click Script
-Double-click:
-```
-deploy_frontend_vercel.bat
-```
-*(Paste your Render backend URL when prompted, and it will build and deploy automatically).*
-
-### Option B: Terminal Command
-Run directly in your project root:
+### 2.2 Deploy
+Deploy the `deployment/production` branch from Vercel's Git integration or via CLI:
 ```bash
-vercel --prod -e VITE_API_BASE_URL="https://your-service.onrender.com"
+vercel --prod
 ```
+
+SPA routing for `/dashboard`, `/users`, `/cctv`, `/geofences`, `/cctv-broadcaster`, and `/mobile-transmitter` is handled by `vercel.json`.
 
 ---
 
-## Step 3: Verify Your Live System
-
-1. Open your Vercel URL in your browser (e.g. `https://sih-web.vercel.app/dashboard`).
-2. Navigate between `/dashboard`, `/users`, `/cctv`, and `/geofences` — all routes work seamlessly without 404s thanks to [`vercel.json`](file:///d:/ALL%20PROJECT/SIH%20WEB/vercel.json).
-3. The dashboard connects to your Render backend API and Supabase Cloud database automatically.
+## Step 3: Post-Deploy Verification
+1. Check `https://<your-render-service>.onrender.com/health` returns `"status": "ok"`, `"database": "ok"`, `"supabase": "connected"`, and `"yolo11": { "loaded": true, ... }`.
+2. Open the Vercel dashboard and confirm WebSocket status is `CONNECTED` over `wss://`.
+3. Test `/cctv-broadcaster` and `/mobile-transmitter` on mobile HTTPS to verify live camera frames stream over `wss://` to YOLO11.

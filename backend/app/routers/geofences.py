@@ -287,9 +287,10 @@ async def create_geofence(req: GeofenceCreateRequest):
 
     # Cloud write to Supabase
     try:
-        from ..services.supabase_service import execute_supabase_upsert
+        from ..services.supabase_service import execute_supabase_upsert, to_supabase_uuid
+        sb_geo_id = to_supabase_uuid(geo_id)
         execute_supabase_upsert("geofences", {
-            "id": geo_id,
+            "id": sb_geo_id,
             "person_id": p_id,
             "name": area_name,
             "area_name": area_name,
@@ -303,10 +304,10 @@ async def create_geofence(req: GeofenceCreateRequest):
         })
         if p_id:
             execute_supabase_upsert("geofence_assignments", {
-                "id": f"asgn-{p_id.lower()}",
+                "id": to_supabase_uuid(f"asgn-{p_id.lower()}"),
                 "officer_id": p_id,
                 "user_id": p_id,
-                "geofence_id": geo_id,
+                "geofence_id": sb_geo_id,
                 "assignment_name": area_name,
                 "status": "ACTIVE",
                 "active": True,

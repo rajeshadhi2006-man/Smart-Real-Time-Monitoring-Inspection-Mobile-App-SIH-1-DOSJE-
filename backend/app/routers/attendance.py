@@ -519,9 +519,10 @@ async def delete_enrolled_attendance_user(user_id: str):
 
     # 4. Supabase sync if connected
     try:
-        from ..services.supabase_service import supabase_client
-        if supabase_client:
-            supabase_client.table("enrolled_attendance_users").delete().eq("user_id", actual_uid).execute()
+        from ..services.supabase_service import get_supabase_client
+        client = get_supabase_client()
+        if client:
+            client.table("enrolled_attendance_users").delete().eq("user_id", actual_uid).execute()
     except Exception:
         pass
 

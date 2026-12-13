@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Depends, Query, Request, File, For
 from ..models.schemas import AssignmentCreateRequest, AssignmentUpdateRequest
 from ..database import query_all, query_one, execute_commit
 from ..websocket.connection_manager import manager
-from ..services.supabase_service import execute_supabase_upsert, execute_supabase_delete
+from ..services.supabase_service import execute_supabase_upsert, execute_supabase_delete, to_supabase_uuid
 from ..middleware.auth_middleware import get_current_user
 
 logger = logging.getLogger("assignments_router")
@@ -271,9 +271,10 @@ async def create_assignment(req: AssignmentCreateRequest):
     # 1. Authoritative Write to Supabase
     try:
         execute_supabase_upsert("geofence_assignments", {
-            "id": asgn_id,
+            "id": to_supabase_uuid(asgn_id),
             "officer_id": clean_user_id,
-            "geofence_id": geo_id,
+            "user_id": clean_user_id,
+            "geofence_id": to_supabase_uuid(geo_id),
             "assignment_name": title_str,
             "status": "ACTIVE",
             "start_time": now_str
@@ -342,7 +343,7 @@ async def delete_assignment(assignment_id: str):
     execute_commit("DELETE FROM geofence_assignments WHERE id = ?", (assignment_id,))
 
     try:
-        execute_supabase_delete("geofence_assignments", {"id": assignment_id})
+        execute_supabase_delete("geofence_assignments", {"id": to_supabase_uuid(assignment_id)})
     except Exception as e:
         logger.error(f"Error deleting assignment {assignment_id} from Supabase: {e}")
 
@@ -461,3 +462,11 @@ def get_assignments_by_officer(officer_id: str):
 @router.get("/user/{user_id}")
 def get_assignments_by_user(user_id: str):
     return get_assignments(user_id=user_id)
+
+@router.get("/{assignment_id}")
+def get_assignment_by_id(assignment_id: str):
+    """Fetch a single assignment by ID."""
+    row = query_one("SELECT * FROM geofence_assignments WHERE id = ?", (assignment_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+    return row

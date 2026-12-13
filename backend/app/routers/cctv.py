@@ -3,7 +3,7 @@ import time
 import socket
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Request
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from ..config import PUBLIC_API_URL, PORT
@@ -271,6 +271,22 @@ def get_camera_mjpeg_stream(camera_id: str):
         cctv_stream_manager.generate_mjpeg_stream(),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers=STREAM_HEADERS
+    )
+
+@router.get("/{camera_id}/frame")
+def get_camera_latest_frame(camera_id: str):
+    """Returns the latest single JPEG frame for mobile clients that cannot render MJPEG multipart streams."""
+    frame_bytes = cctv_stream_manager.get_latest_jpeg()
+    if not frame_bytes:
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+    return Response(
+        content=frame_bytes,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
     )
 
 class CCTVFrameUpload(BaseModel):

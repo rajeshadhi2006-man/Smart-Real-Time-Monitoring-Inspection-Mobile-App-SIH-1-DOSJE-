@@ -6,7 +6,7 @@ import time
 from typing import Optional, Dict, Any, List
 from fastapi import HTTPException, Security, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from ..config import JWT_SECRET, ACCESS_TOKEN_EXPIRE_MINUTES
+from ..config import JWT_SECRET, ACCESS_TOKEN_EXPIRE_MINUTES, ALLOW_DEV_AUTH_BYPASS
 
 security = HTTPBearer(auto_error=False)
 
@@ -80,14 +80,15 @@ def decode_access_token(token: str) -> Dict[str, Any]:
 def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Security(security)) -> Dict[str, Any]:
     """Dependency to extract authenticated user from Bearer header."""
     if not credentials:
-        # Development permissive fallback
-        return {
-            "sub": "admin-01",
-            "officer_id": "OFF-DIR-01",
-            "full_name": "Chief Directorate Officer",
-            "role": "ADMIN",
-            "department": "National Directorate"
-        }
+        if ALLOW_DEV_AUTH_BYPASS:
+            return {
+                "sub": "admin-01",
+                "officer_id": "OFF-DIR-01",
+                "full_name": "Chief Directorate Officer",
+                "role": "ADMIN",
+                "department": "National Directorate"
+            }
+        raise HTTPException(status_code=401, detail="Authentication credentials required")
     return decode_access_token(credentials.credentials)
 
 def require_role(allowed_roles: List[str]):

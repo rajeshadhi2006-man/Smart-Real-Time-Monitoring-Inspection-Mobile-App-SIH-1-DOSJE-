@@ -2,8 +2,8 @@
 // CENTRALIZED API & WEBSOCKET CONFIGURATION (MoSJE Nirikshan)
 // ========================================================================
 
-// Permanent 24/7 cloud backend hosted on Render
-export const CLOUD_BACKEND_URL = 'https://sih-nirikshan-o5rn.onrender.com';
+// Permanent 24/7 cloud backend hosted on Render (override via VITE_API_BASE_URL in Vercel)
+export const CLOUD_BACKEND_URL = 'https://sih-command-backend.onrender.com';
 
 /**
  * Returns the correct HTTP(S) API base URL.

@@ -29,11 +29,14 @@ RUN pip install --no-cache-dir -r /app/backend/requirements.txt
 # Copy backend application source code, weights, and schemas
 COPY backend /app/backend
 
+# Ensure persistent SQLite mount point exists when running with or without an attached disk
+RUN mkdir -p /var/data
+
 # Ensure Python path includes /app so `backend.app.main:app` resolves properly
 ENV PYTHONPATH=/app
 
 # Expose standard container port
 EXPOSE 8000
 
-# Run FastAPI via Uvicorn with dynamic $PORT binding for Cloud Run, VPS, or Docker hosts
-CMD ["sh", "-c", "uvicorn backend.app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]
+# Run FastAPI via Uvicorn with dynamic $PORT binding and proxy headers behind Render/Cloudflare TLS
+CMD ["sh", "-c", "python -m uvicorn backend.app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --proxy-headers --forwarded-allow-ips='*'"]

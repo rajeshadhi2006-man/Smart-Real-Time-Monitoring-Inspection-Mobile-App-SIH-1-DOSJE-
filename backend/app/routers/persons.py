@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from ..database import query_all, query_one, execute_commit
 from ..websocket.connection_manager import manager
-from ..services.supabase_service import execute_supabase_upsert
+from ..services.supabase_service import execute_supabase_upsert, to_supabase_uuid
 
 router = APIRouter(prefix="/api/persons", tags=["Unified Person Enrollment"])
 
@@ -139,7 +139,7 @@ async def enroll_person(req: PersonEnrollRequest):
             "is_active": True,
             "created_at": now_str,
             "updated_at": now_str
-        })
+        }, on_conflict="officer_id")
     except Exception as e:
         print(f"[Supabase Sync Notice - Person Enroll]: {e}")
 
@@ -199,8 +199,10 @@ async def enroll_person(req: PersonEnrollRequest):
 
         # Mirror geofence to Supabase
         try:
+            sb_geo_id = to_supabase_uuid(geo_id)
+            sb_assign_id = to_supabase_uuid(assign_id)
             execute_supabase_upsert("geofences", {
-                "id": geo_id,
+                "id": sb_geo_id,
                 "person_id": person_id,
                 "name": area_name,
                 "area_name": area_name,
@@ -213,10 +215,10 @@ async def enroll_person(req: PersonEnrollRequest):
                 "created_at": now_str
             })
             execute_supabase_upsert("geofence_assignments", {
-                "id": assign_id,
+                "id": sb_assign_id,
                 "officer_id": person_id,
                 "user_id": person_id,
-                "geofence_id": geo_id,
+                "geofence_id": sb_geo_id,
                 "assignment_name": area_name,
                 "status": "ACTIVE",
                 "active": True,

@@ -329,6 +329,30 @@ class CCTVStreamManager:
                         time.sleep(0.05)
                         continue
 
+                    # Cloud ingest-only / standby mode (no local hardware probing or synthetic CPU burn)
+                    if str(self.source_url).strip().lower() in ("ingest", "none", "cloud", ""):
+                        if self.status != "STANDBY":
+                            self.status = "STANDBY"
+                            self.is_fallback = False
+                            with self.lock:
+                                self.latest_detection_data = {
+                                    "camera_id": self.camera_id,
+                                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                                    "status": "STANDBY",
+                                    "connected": False,
+                                    "is_fallback": False,
+                                    "source": "Cloud Ingest Ready (WS / Mobile / RTSP)",
+                                    "last_frame": self.last_frame_timestamp,
+                                    "fps": 0.0,
+                                    "yolo_fps": 0.0,
+                                    "inference_latency_ms": yolo_service.last_inference_latency_ms,
+                                    "device": yolo_service.device,
+                                    "detections": [],
+                                    "counts": {"person": 0, "vehicle": 0, "total": 0}
+                                }
+                        time.sleep(0.25)
+                        continue
+
                     # If demo mode is explicitly requested:
                     if str(self.source_url).strip().lower() == "demo":
                         self.status = "LIVE"

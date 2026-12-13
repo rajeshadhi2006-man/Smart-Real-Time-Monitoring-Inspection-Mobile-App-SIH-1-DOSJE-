@@ -12,8 +12,11 @@ async function safeFetch(urlOrPath: string, init?: RequestInit): Promise<Respons
     const res = await fetch(fullUrl, init);
     return res;
   } catch (err) {
-    if (typeof window !== 'undefined' && !urlOrPath.startsWith('http')) {
-      // Fallback to relative path through dev proxy
+    const isLocalHost =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+    if (isLocalHost && !urlOrPath.startsWith('http')) {
+      // Fallback to relative path through Vite dev proxy only in local dev
       return await fetch(urlOrPath, init);
     }
     throw err;

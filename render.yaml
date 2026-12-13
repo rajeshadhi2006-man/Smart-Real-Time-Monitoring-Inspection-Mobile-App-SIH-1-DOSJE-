@@ -2,22 +2,48 @@ services:
   - type: web
     name: sih-command-backend
     runtime: docker
-    dockerfilePath: ./Dockerfile
+    dockerfilePath: ./backend/Dockerfile
     dockerContext: .
-    plan: free
+    plan: standard
     region: oregon
     healthCheckPath: /health
     autoDeploy: true
+    disk:
+      name: sih-sqlite-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: PORT
         value: 8000
+      - key: HOST
+        value: 0.0.0.0
+      - key: DEBUG
+        value: "false"
+      - key: ALLOW_DEV_AUTH_BYPASS
+        value: "false"
       - key: DATABASE_MODE
-        value: local
+        value: supabase
+      - key: DATABASE_PATH
+        value: /var/data/sih_database.db
+      - key: YOLO_MODEL_PATH
+        value: /app/backend/yolo11n.pt
+      - key: ARCFACE_MODEL_PATH
+        value: /app/backend/models/w600k_mbf.onnx
+      - key: CCTV_SOURCE_URL
+        value: ingest
       - key: SUPABASE_URL
-        value: https://ctmkpwwbdexwkakuqpat.supabase.co
+        sync: false
       - key: SUPABASE_KEY
-        value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImN0bWtwd3diZGV4d2tha3VxcGF0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg2MDk4MDAsImV4cCI6MjEwNDE4NTgwMH0.ilxOvgsxXQoD3Rh6pZgmfiEMET5u3RtS-B0W_kOEhLU
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: PUBLIC_API_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
       - key: CORS_ORIGIN_REGEX
-        value: "https://.*(\\.pages\\.dev|\\.vercel\\.app)"
+        value: "^https://.*\\.(vercel\\.app|pages\\.dev)$"
       - key: JWT_SECRET
         generateValue: true

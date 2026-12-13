@@ -63,12 +63,22 @@ class EvidenceUploadRequest(BaseModel):
     inspector_id: Optional[str] = Field(None, example="DOSJE-INSP-042")
     description: Optional[str] = Field("Verification photo", example="Verification photo")
 
+class InspectionStartRequest(BaseModel):
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracy: Optional[float] = None
+
 @router.get("")
 def get_all_inspections(status: Optional[str] = None):
     """Fetch all inspections from database with filtering by status."""
     if status:
         return query_all("SELECT * FROM inspections WHERE status = ? ORDER BY created_at DESC", (status,))
     return query_all("SELECT * FROM inspections ORDER BY created_at DESC")
+
+@router.get("/evidence")
+def get_all_inspection_evidence():
+    """Fetch all submitted inspection evidence ordered newest-first."""
+    return query_all("SELECT * FROM inspection_evidence ORDER BY created_at DESC")
 
 @router.post("/surprise")
 async def initiate_surprise_inspection(req: SurpriseInspectionRequest):
@@ -309,6 +319,90 @@ async def ai_random_assign_inspection(req: DynamicAIAssignRequest):
         "ai_match_explanation": f"Assigned to '{best_team['team_name']}' based on lowest workload ({best_team['current_workload']}) and geographic proximity."
     }
 
+@router.post("/{inspection_id}/accept")
+async def accept_inspection(inspection_id: str):
+    """Marks an inspection (or assignment) as ACCEPTED by the assigned inspector."""
+    now_str = datetime.utcnow().isoformat() + "Z"
+    insp = query_one("SELECT * FROM inspections WHERE id = ?", (inspection_id,))
+    if insp:
+        execute_commit(
+            "UPDATE inspections SET status = 'ACCEPTED', updated_at = ? WHERE id = ?",
+            (now_str, inspection_id),
+        )
+        updated = query_one("SELECT * FROM inspections WHERE id = ?", (inspection_id,))
+        await manager.broadcast({
+            "type": "INSPECTION_ACCEPTED",
+            "event": "INSPECTION_ACCEPTED",
+            "data": updated,
+        })
+        return {"success": True, "inspection": updated}
+
+    asgn = query_one("SELECT * FROM geofence_assignments WHERE id = ?", (inspection_id,))
+    if asgn:
+        execute_commit(
+            "UPDATE geofence_assignments SET inspection_status = 'ACCEPTED' WHERE id = ?",
+            (inspection_id,),
+        )
+        return {"success": True, "assignment_id": inspection_id, "status": "ACCEPTED"}
+
+    raise HTTPException(status_code=404, detail="Inspection not found")
+
+@router.post("/{inspection_id}/start")
+async def start_inspection(inspection_id: str, req: Optional[InspectionStartRequest] = None):
+    """Marks an inspection (or assignment) as IN_PROGRESS after on-site GPS check."""
+    now_str = datetime.utcnow().isoformat() + "Z"
+    insp = query_one("SELECT * FROM inspections WHERE id = ?", (inspection_id,))
+    if insp:
+        execute_commit(
+            "UPDATE inspections SET status = 'IN_PROGRESS', start_time = COALESCE(start_time, ?), updated_at = ? WHERE id = ?",
+            (now_str, now_str, inspection_id),
+        )
+        updated = query_one("SELECT * FROM inspections WHERE id = ?", (inspection_id,))
+        await manager.broadcast({
+            "type": "INSPECTION_STARTED",
+            "event": "INSPECTION_STARTED",
+            "data": updated,
+        })
+        return {"success": True, "inspection": updated}
+
+    asgn = query_one("SELECT * FROM geofence_assignments WHERE id = ?", (inspection_id,))
+    if asgn:
+        execute_commit(
+            "UPDATE geofence_assignments SET inspection_status = 'IN_PROGRESS' WHERE id = ?",
+            (inspection_id,),
+        )
+        return {"success": True, "assignment_id": inspection_id, "status": "IN_PROGRESS"}
+
+    raise HTTPException(status_code=404, detail="Inspection not found")
+
+@router.post("/{inspection_id}/complete")
+async def complete_inspection(inspection_id: str):
+    """Marks an inspection (or assignment) as COMPLETED."""
+    now_str = datetime.utcnow().isoformat() + "Z"
+    insp = query_one("SELECT * FROM inspections WHERE id = ?", (inspection_id,))
+    if insp:
+        execute_commit(
+            "UPDATE inspections SET status = 'COMPLETED', completion_time = COALESCE(completion_time, ?), updated_at = ? WHERE id = ?",
+            (now_str, now_str, inspection_id),
+        )
+        updated = query_one("SELECT * FROM inspections WHERE id = ?", (inspection_id,))
+        await manager.broadcast({
+            "type": "INSPECTION_COMPLETED",
+            "event": "INSPECTION_COMPLETED",
+            "data": updated,
+        })
+        return {"success": True, "inspection": updated}
+
+    asgn = query_one("SELECT * FROM geofence_assignments WHERE id = ?", (inspection_id,))
+    if asgn:
+        execute_commit(
+            "UPDATE geofence_assignments SET inspection_status = 'COMPLETED', status = 'COMPLETED' WHERE id = ?",
+            (inspection_id,),
+        )
+        return {"success": True, "assignment_id": inspection_id, "status": "COMPLETED"}
+
+    raise HTTPException(status_code=404, detail="Inspection not found")
+
 @router.post("/{inspection_id}/report")
 async def submit_inspection_report(inspection_id: str, req: InspectionReportSubmitRequest):
     """
@@ -316,8 +410,15 @@ async def submit_inspection_report(inspection_id: str, req: InspectionReportSubm
     Updates inspection status to COMPLETED and recalculates project compliance score.
     """
     insp = query_one("SELECT * FROM inspections WHERE id = ?", (inspection_id,))
+    asgn = None
     if not insp:
-        raise HTTPException(status_code=404, detail="Inspection not found")
+        asgn = query_one("SELECT * FROM geofence_assignments WHERE id = ?", (inspection_id,))
+        if not asgn:
+            raise HTTPException(status_code=404, detail="Inspection not found")
+
+    project_id = (insp or {}).get("project_id") or (asgn or {}).get("geofence_id") or "proj-assignment"
+    target_name = (insp or {}).get("project_name") or (asgn or {}).get("title") or (asgn or {}).get("target_location") or inspection_id
+    insp_code = (insp or {}).get("inspection_code") or inspection_id
 
     rid = f"rep-{uuid.uuid4().hex[:8]}"
     now_str = datetime.utcnow().isoformat() + "Z"
@@ -328,23 +429,28 @@ async def submit_inspection_report(inspection_id: str, req: InspectionReportSubm
                                            compliance_findings, violations, beneficiary_verification_summary,
                                            staff_verification_summary, remarks, final_status, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?)""",
-        (rid, inspection_id, insp["project_id"], req.inspector_id, req.inspector_name,
+        (rid, inspection_id, project_id, req.inspector_id, req.inspector_name,
          req.latitude, req.longitude, req.accuracy, req.geofence_status, req.observations,
          req.compliance_findings, req.violations, req.beneficiary_verification_summary,
          req.staff_verification_summary, req.remarks, now_str)
     )
 
-    # Update inspection status to COMPLETED
-    execute_commit(
-        "UPDATE inspections SET status = 'COMPLETED', completion_time = ?, updated_at = ? WHERE id = ?",
-        (now_str, now_str, inspection_id)
-    )
+    if insp:
+        execute_commit(
+            "UPDATE inspections SET status = 'COMPLETED', completion_time = ?, updated_at = ? WHERE id = ?",
+            (now_str, now_str, inspection_id)
+        )
+    elif asgn:
+        execute_commit(
+            "UPDATE geofence_assignments SET inspection_status = 'COMPLETED', status = 'COMPLETED' WHERE id = ?",
+            (inspection_id,)
+        )
 
     # Log audit entry
     execute_commit(
         """INSERT INTO audit_logs (id, officer_id, officer_name, action, target, result, details, ip_address, created_at)
            VALUES (?, ?, ?, 'INSPECTION_REPORT_SUBMITTED', ?, 'SUCCESS', ?, '127.0.0.1', ?)""",
-        (f"log-rep-{int(time.time()*1000)}", req.inspector_id, req.inspector_name, insp["project_name"], f"Submitted report for {insp['inspection_code']}", now_str)
+        (f"log-rep-{int(time.time()*1000)}", req.inspector_id, req.inspector_name, target_name, f"Submitted report for {insp_code}", now_str)
     )
 
     report = query_one("SELECT * FROM inspection_reports WHERE id = ?", (rid,))

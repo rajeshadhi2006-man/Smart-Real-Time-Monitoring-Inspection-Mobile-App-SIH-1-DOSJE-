@@ -1,4 +1,5 @@
 import os
+import uuid
 import logging
 from typing import Dict, Any, List, Optional
 from ..config import SUPABASE_URL, SUPABASE_KEY, SUPABASE_SERVICE_ROLE_KEY, DATABASE_MODE
@@ -6,6 +7,13 @@ from ..config import SUPABASE_URL, SUPABASE_KEY, SUPABASE_SERVICE_ROLE_KEY, DATA
 logger = logging.getLogger("supabase_service")
 
 _supabase_client = None
+
+def to_supabase_uuid(raw_id: str) -> str:
+    """Normalizes string identifiers (e.g. 'geo-p001') into deterministic RFC 4122 UUIDs for Postgres UUID columns."""
+    try:
+        return str(uuid.UUID(str(raw_id)))
+    except Exception:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"dosje-sih:{raw_id}"))
 
 def get_supabase_client():
     global _supabase_client
@@ -23,7 +31,7 @@ def get_supabase_client():
             _supabase_client = None
     return _supabase_client
 
-def execute_supabase_upsert(table: str, data: Dict[str, Any]) -> Dict[str, Any]:
+def execute_supabase_upsert(table: str, data: Dict[str, Any], on_conflict: Optional[str] = None) -> Dict[str, Any]:
     """
     Directly upserts a record to Supabase PostgreSQL cloud table.
     """
@@ -33,7 +41,8 @@ def execute_supabase_upsert(table: str, data: Dict[str, Any]) -> Dict[str, Any]:
         return data
 
     try:
-        res = client.table(table).upsert(data).execute()
+        query = client.table(table).upsert(data, on_conflict=on_conflict) if on_conflict else client.table(table).upsert(data)
+        res = query.execute()
         return res.data[0] if res.data else data
     except Exception as e:
         logger.error(f"Supabase upsert failure on table '{table}': {e}")

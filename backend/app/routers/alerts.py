@@ -100,7 +100,7 @@ async def delete_all_alerts(status: Optional[str] = None):
             if status and status.upper() != 'ALL':
                 client.table("alerts").delete().eq("status", status.upper()).execute()
             else:
-                client.table("alerts").delete().neq("id", "none").execute()
+                client.table("alerts").delete().neq("id", "00000000-0000-0000-0000-000000000000").execute()
     except Exception as e:
         print(f"[Supabase Alerts Delete Sync Notice]: {e}")
 
