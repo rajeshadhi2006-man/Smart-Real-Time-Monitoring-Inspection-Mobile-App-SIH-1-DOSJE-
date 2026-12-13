@@ -38,11 +38,10 @@ class WebRtcService {
 
   void _connectSignaling(String sessionId) {
     try {
-      final base = AppConfig.apiBaseUrl
-          .replaceAll('https://', 'wss://')
-          .replaceAll('http://', 'ws://')
-          .replaceAll('/api', '');
-      final wsUrl = '$base/ws/call/$sessionId';
+      final base = AppConfig.mediaBaseUrl
+          .replaceFirst('https://', 'wss://')
+          .replaceFirst('http://', 'ws://');
+      final wsUrl = '$base/api/calls/ws/call/$sessionId';
 
       final uri = Uri.parse(wsUrl);
       _signalingChannel = WebSocketChannel.connect(uri);
@@ -68,7 +67,7 @@ class WebRtcService {
       });
     } catch (e) {
       developer.log('WebRTC signaling connect failed: $e');
-      _updateState(CallState.CONNECTED);
+      _updateState(CallState.FAILED);
     }
   }
 

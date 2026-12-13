@@ -51,22 +51,24 @@ class RemoteInspectionRepository implements InspectionRepository {
       return inspectionMap.values.toList();
     }
 
-    // Direct Supabase Fallback
+    // Direct Supabase Fallback (only if Supabase is configured)
     try {
-      final client = SupabaseService.client;
-      final response = await client
-          .from('inspections')
-          .select('*')
-          .order('created_at', ascending: false);
-      if (response.isNotEmpty) {
-        return response.map((item) {
-          final map = Map<String, dynamic>.from(item);
-          final model = InspectionModel.fromMap(map);
-          if (_activeChecklists.containsKey(model.id)) {
-            return model.copyWith(checklist: _activeChecklists[model.id]);
-          }
-          return model;
-        }).toList();
+      final client = SupabaseService.clientOrNull;
+      if (client != null) {
+        final response = await client
+            .from('inspections')
+            .select('*')
+            .order('created_at', ascending: false);
+        if (response.isNotEmpty) {
+          return response.map((item) {
+            final map = Map<String, dynamic>.from(item);
+            final model = InspectionModel.fromMap(map);
+            if (_activeChecklists.containsKey(model.id)) {
+              return model.copyWith(checklist: _activeChecklists[model.id]);
+            }
+            return model;
+          }).toList();
+        }
       }
     } catch (e) {
       developer.log('RemoteInspectionRepository getInspections Supabase error: $e');
@@ -218,23 +220,25 @@ class RemoteInspectionRepository implements InspectionRepository {
       developer.log('RemoteInspectionRepository createAssignment error: $e');
     }
 
-    // 2. Also register in Supabase inspections table
+    // 2. Also register in Supabase inspections table if configured
     try {
-      final client = SupabaseService.client;
-      await client.from('inspections').insert({
-        'id': inspection.id,
-        'inspection_code': 'INSP-${DateTime.now().millisecondsSinceEpoch}',
-        'project_id': inspection.projectId,
-        'project_name': inspection.projectName,
-        'ngo_institute': inspection.organization,
-        'inspection_type': 'SURPRISE',
-        'reason': inspection.assignmentReason,
-        'priority': inspection.priority,
-        'status': 'ASSIGNED',
-        'inspector_name': inspection.assignedInspector,
-        'created_at': DateTime.now().toIso8601String(),
-        'updated_at': DateTime.now().toIso8601String(),
-      });
+      final client = SupabaseService.clientOrNull;
+      if (client != null) {
+        await client.from('inspections').insert({
+          'id': inspection.id,
+          'inspection_code': 'INSP-${DateTime.now().millisecondsSinceEpoch}',
+          'project_id': inspection.projectId,
+          'project_name': inspection.projectName,
+          'ngo_institute': inspection.organization,
+          'inspection_type': 'SURPRISE',
+          'reason': inspection.assignmentReason,
+          'priority': inspection.priority,
+          'status': 'ASSIGNED',
+          'inspector_name': inspection.assignedInspector,
+          'created_at': DateTime.now().toIso8601String(),
+          'updated_at': DateTime.now().toIso8601String(),
+        });
+      }
     } catch (e) {
       developer.log('RemoteInspectionRepository enrollInspection Supabase error: $e');
     }

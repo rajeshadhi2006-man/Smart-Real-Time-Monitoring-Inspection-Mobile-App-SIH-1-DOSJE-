@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/security/evidence_hasher.dart';
 import '../../../../services/api_service.dart';
 import '../../domain/models/evidence_item.dart';
 
@@ -22,45 +23,89 @@ class EvidenceNotifier extends StateNotifier<List<EvidenceItem>> {
     } catch (_) {}
   }
 
-  Future<void> addSimulatedEvidence({
+  Future<EvidenceItem> captureAndUploadEvidence({
     required String inspectionId,
     required EvidenceType type,
     required String categoryTag,
+    required List<int> fileBytes,
+    required String localFilePath,
+    required String filename,
     required double lat,
     required double lon,
+    required double accuracy,
+    String? userId,
   }) async {
-    try {
-      final res = await _apiService.submitInspectionEvidence(
-        inspectionId: inspectionId,
-        category: categoryTag,
-        latitude: lat,
-        longitude: lon,
-        gpsAccuracy: 5.0,
-      );
-      if (res != null) {
-        state = [EvidenceItem.fromJson(res), ...state];
-        return;
-      }
-    } catch (_) {}
-
-    final item = EvidenceItem(
-      id: 'EVD-${DateTime.now().millisecondsSinceEpoch}',
+    final capturedAt = DateTime.now();
+    final sha256Hash = EvidenceHasher.generateEvidenceHash(
+      fileBytes: fileBytes,
       inspectionId: inspectionId,
-      type: type,
-      localFilePath: '',
-      capturedAt: DateTime.now(),
       latitude: lat,
       longitude: lon,
-      sha256Hash: 'VERIFIED_HASH',
-      categoryTag: categoryTag,
+      capturedAt: capturedAt,
     );
-    state = [item, ...state];
+    final tempId = 'EVD-${capturedAt.millisecondsSinceEpoch}';
+
+    final uploadingItem = EvidenceItem(
+      id: tempId,
+      inspectionId: inspectionId,
+      type: type,
+      localFilePath: localFilePath,
+      capturedAt: capturedAt,
+      latitude: lat,
+      longitude: lon,
+      sha256Hash: sha256Hash,
+      categoryTag: categoryTag,
+      status: EvidenceUploadStatus.uploading,
+      uploadProgress: 0.4,
+    );
+    state = [uploadingItem, ...state];
+
+    final res = await _apiService.submitInspectionEvidence(
+      inspectionId: inspectionId,
+      category: categoryTag,
+      latitude: lat,
+      longitude: lon,
+      gpsAccuracy: accuracy,
+      fileBytes: fileBytes,
+      filename: filename,
+      evidenceType: type == EvidenceType.video ? 'VIDEO' : 'PHOTO',
+      userId: userId,
+    );
+
+    if (res == null || res['success'] != true) {
+      state = state
+          .map((e) => e.id == tempId
+              ? e.copyWith(status: EvidenceUploadStatus.failed, uploadProgress: 0.0)
+              : e)
+          .toList();
+      throw Exception('Failed to upload evidence to backend.');
+    }
+
+    final serverEvd = res['evidence'] is Map<String, dynamic>
+        ? res['evidence'] as Map<String, dynamic>
+        : <String, dynamic>{};
+    final uploadedItem = EvidenceItem(
+      id: serverEvd['id']?.toString() ?? tempId,
+      inspectionId: inspectionId,
+      type: type,
+      localFilePath: localFilePath,
+      remoteUrl: serverEvd['file_url']?.toString(),
+      capturedAt: capturedAt,
+      latitude: lat,
+      longitude: lon,
+      sha256Hash: sha256Hash,
+      categoryTag: categoryTag,
+      status: EvidenceUploadStatus.uploaded,
+      uploadProgress: 1.0,
+    );
+
+    state = state.map((e) => e.id == tempId ? uploadedItem : e).toList();
+    return uploadedItem;
   }
 
   void addEvidenceItem(EvidenceItem item) {
     state = [item, ...state];
   }
-
 
   void removeEvidence(String id) {
     state = state.where((item) => item.id != id).toList();
@@ -72,4 +117,3 @@ final evidenceStateProvider =
   final apiService = ref.watch(apiServiceProvider);
   return EvidenceNotifier(apiService);
 });
-

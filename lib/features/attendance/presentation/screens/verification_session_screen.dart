@@ -99,13 +99,15 @@ class _VerificationSessionScreenState extends ConsumerState<VerificationSessionS
                               'user_id': session?.personId,
                               'sample_data': 'face_embedding_validated',
                             });
-                            if (status == 'MISMATCH') {
+                            if (status == 'VERIFIED') {
+                              ref.read(verificationProvider.notifier).updateFaceStatus('✓ FACE VERIFIED');
+                            } else if (status == 'MISMATCH') {
                               ref.read(verificationProvider.notifier).updateFaceStatus('MISMATCH');
                             } else {
-                              ref.read(verificationProvider.notifier).updateFaceStatus('✓ FACE VERIFIED');
+                              ref.read(verificationProvider.notifier).updateFaceStatus(status);
                             }
                           } catch (_) {
-                            ref.read(verificationProvider.notifier).updateFaceStatus('✓ FACE VERIFIED');
+                            ref.read(verificationProvider.notifier).updateFaceStatus('FAILED');
                           }
                         },
                         icon: const Icon(Icons.check, size: 16, color: AppColors.statusGreen),
@@ -168,13 +170,17 @@ class _VerificationSessionScreenState extends ConsumerState<VerificationSessionS
                               'user_id': session?.personId,
                               'sample_data': 'voice_acoustic_validated',
                             });
-                            if (status == 'MISMATCH') {
+                            if (status == 'VERIFIED' || status == 'NOT_ENABLED') {
+                              ref.read(verificationProvider.notifier).updateVoiceStatus(
+                                status == 'NOT_ENABLED' ? 'VOICE NOT ENROLLED' : '✓ VOICE VERIFIED',
+                              );
+                            } else if (status == 'MISMATCH') {
                               ref.read(verificationProvider.notifier).updateVoiceStatus('MISMATCH');
                             } else {
-                              ref.read(verificationProvider.notifier).updateVoiceStatus('✓ VOICE VERIFIED');
+                              ref.read(verificationProvider.notifier).updateVoiceStatus(status);
                             }
                           } catch (_) {
-                            ref.read(verificationProvider.notifier).updateVoiceStatus('✓ VOICE VERIFIED');
+                            ref.read(verificationProvider.notifier).updateVoiceStatus('FAILED');
                           } finally {
                             if (mounted) setState(() => _isProcessingVoice = false);
                           }

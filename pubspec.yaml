@@ -49,6 +49,7 @@ dependencies:
   latlong2: ^0.10.1
   web_socket_channel: ^3.0.0
   http: ^1.2.1
+  permission_handler: ^11.3.1
 
 
 

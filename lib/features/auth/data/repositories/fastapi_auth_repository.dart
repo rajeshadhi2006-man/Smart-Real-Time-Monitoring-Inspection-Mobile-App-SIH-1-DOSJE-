@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../../core/config/app_config.dart';
 import '../../../../core/storage/token_storage.dart';
 import '../../../../services/api_service.dart';
 import '../../domain/models/user_profile.dart';
@@ -42,10 +43,25 @@ class FastApiAuthRepository implements AuthRepository {
         _controller.add(user);
         return user;
       }
+    } on ApiException catch (e) {
+      if (e.statusCode == 401 || e.statusCode == 403) {
+        await _tokenStorage.clearToken();
+        return null;
+      }
+      if (AppConfig.allowMockFallback) {
+        return _mockFallback.getCurrentUser();
+      }
+      return null;
     } catch (_) {
+      if (AppConfig.allowMockFallback) {
+        return _mockFallback.getCurrentUser();
+      }
+      return null;
+    }
+    if (AppConfig.allowMockFallback) {
       return _mockFallback.getCurrentUser();
     }
-    return _mockFallback.getCurrentUser();
+    return null;
   }
 
   @override
@@ -61,7 +77,7 @@ class FastApiAuthRepository implements AuthRepository {
           id: officer?.id ?? email.split('@')[0],
           officerId: officer?.id ?? 'OFF-001',
           fullName: officer?.name ?? (email.contains('@') ? email.split('@')[0].toUpperCase() : 'Field Officer'),
-          email: email,
+          email: officer?.email ?? email,
           role: UserRole.fromString(officer?.role),
           department: officer?.department ?? 'Ministry of Social Justice and Empowerment',
           assignedDistrict: 'National Central Operations',
@@ -71,7 +87,18 @@ class FastApiAuthRepository implements AuthRepository {
         return user;
       }
     } catch (e) {
-      // Backend offline, network unreachable, or auth exception - provide seamless offline fallback
+      if (AppConfig.allowMockFallback) {
+        final fallbackUser = await _mockFallback.loginWithEmailPassword(
+          email: email,
+          password: password,
+        );
+        _controller.add(fallbackUser);
+        return fallbackUser;
+      }
+      rethrow;
+    }
+
+    if (AppConfig.allowMockFallback) {
       final fallbackUser = await _mockFallback.loginWithEmailPassword(
         email: email,
         password: password,
@@ -79,13 +106,7 @@ class FastApiAuthRepository implements AuthRepository {
       _controller.add(fallbackUser);
       return fallbackUser;
     }
-
-    final fallbackUser = await _mockFallback.loginWithEmailPassword(
-      email: email,
-      password: password,
-    );
-    _controller.add(fallbackUser);
-    return fallbackUser;
+    throw ApiException(401, 'Authentication failed. Please check credentials and network connection.');
   }
 
   @override

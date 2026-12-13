@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:developer' as developer;
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/config/app_config.dart';
@@ -69,13 +70,13 @@ class ApiService {
 
   /// POST /api/auth/login - Authenticate with central FastAPI backend and save JWT
   Future<String?> login(String email, String password) async {
-    final candidateHosts = {
-      AppConfig.apiBaseUrl,
-      'http://127.0.0.1:8000/api',
-      'http://10.77.108.231:8000/api',
-      'http://10.162.172.231:8000/api',
-      'http://10.0.2.2:8000/api',
-    }.toList();
+    final candidateHosts = (kReleaseMode || AppConfig.isProductionBackend)
+        ? <String>[AppConfig.apiBaseUrl]
+        : <String>{
+            AppConfig.apiBaseUrl,
+            'http://127.0.0.1:8000/api',
+            'http://10.0.2.2:8000/api',
+          }.toList();
 
     for (final base in candidateHosts) {
       try {
@@ -86,12 +87,12 @@ class ApiService {
               headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
               body: jsonEncode({'username': email.trim(), 'password': password}),
             )
-            .timeout(const Duration(seconds: 4));
+            .timeout(const Duration(seconds: 25));
 
         _handleError(response);
         final data = jsonDecode(response.body);
         final token = data['access_token'] ?? data['token'];
-        if (token != null) {
+        if (token != null && token.toString().isNotEmpty) {
           await _tokenStorage.saveToken(token.toString());
           AppConfig.setResolvedBaseUrl(base);
           return token.toString();
@@ -104,78 +105,18 @@ class ApiService {
       }
     }
 
-    // Direct Supabase Auth API fallback
-    try {
-      final supabaseAuthUri = Uri.parse('${AppConfig.supabaseUrl}/auth/v1/token?grant_type=password');
-      final authResponse = await _client.post(
-        supabaseAuthUri,
-        headers: {
-          'apikey': AppConfig.supabaseAnonKey,
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode({'email': email.trim(), 'password': password}),
-      ).timeout(const Duration(seconds: 5));
-
-      if (authResponse.statusCode == 200) {
-        final data = jsonDecode(authResponse.body);
-        final token = data['access_token'];
-        if (token != null) {
-          await _tokenStorage.saveToken(token.toString());
-          return token.toString();
-        }
-      }
-    } catch (e) {
-      developer.log('Supabase Auth API error: $e');
-    }
-
-    throw ApiException(401, 'Invalid officer credentials or access denied');
+    throw ApiException(401, 'Authentication failed or backend unreachable.');
   }
 
   /// GET /api/auth/me - Fetch current Government Officer info
   Future<GovernmentOfficer?> getOfficerProfile() async {
-    try {
-      final uri = Uri.parse('${AppConfig.apiBaseUrl}/auth/me');
-      final response = await _client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 4));
-      _handleError(response);
-      final data = jsonDecode(response.body);
-      return GovernmentOfficer.fromJson(data);
-    } catch (e) {
-      developer.log('API getOfficerProfile error: $e');
-    }
-
-    // Query Supabase profiles table directly
-    try {
-      final profilesUri = Uri.parse('${AppConfig.supabaseUrl}/rest/v1/profiles?select=*&limit=1');
-      final response = await _client.get(
-        profilesUri,
-        headers: {
-          'apikey': AppConfig.supabaseAnonKey,
-          'Authorization': 'Bearer ${AppConfig.supabaseAnonKey}',
-          'Content-Type': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 4));
-
-      if (response.statusCode == 200) {
-        final List data = jsonDecode(response.body);
-        if (data.isNotEmpty) {
-          final row = data.first;
-          return GovernmentOfficer(
-            id: row['officer_id'] ?? row['id'] ?? 'GOV-OFFICER-001',
-            name: row['full_name'] ?? 'Officer',
-            email: row['email'] ?? 'officer@mosje.gov.in',
-            role: row['role'] ?? 'OFFICER',
-            department: row['department'] ?? 'Ministry of Social Justice and Empowerment',
-            accountStatus: row['is_active'] == true ? 'Active' : 'Pending',
-            connectedDevice: 'Official Field Device',
-            lastSync: DateTime.now(),
-          );
-        }
-      }
-    } catch (e) {
-      developer.log('Supabase profile query error: $e');
-    }
-
-    return null;
+    final uri = Uri.parse('${AppConfig.apiBaseUrl}/auth/me');
+    final response = await _client
+        .get(uri, headers: await _headers())
+        .timeout(const Duration(seconds: 15));
+    _handleError(response);
+    final data = jsonDecode(response.body);
+    return GovernmentOfficer.fromJson(data);
   }
 
   /// GET /api/users - Fetch list of currently assigned persons
@@ -300,14 +241,14 @@ class ApiService {
               'user_id': userId,
               'latitude': lat,
               'longitude': lng,
-              'gps_accuracy': accuracy,
+              'accuracy': accuracy,
               if (altitude != null) ...{'altitude': altitude},
               if (speed != null) ...{'speed': speed},
 
               'timestamp': DateTime.now().toIso8601String(),
             }),
           )
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 15));
       _handleError(response);
       return response.statusCode == 200 || response.statusCode == 201;
     } catch (e) {
@@ -405,36 +346,26 @@ class ApiService {
     }
   }
 
-  /// POST /api/face/verify - Real ArcFace Biometric Verification Endpoint
+  /// POST /api/face/verify (image_base64) or /api/verification/face (feature/sample data)
   Future<String> verifyFace(Map<String, dynamic> faceData) async {
     try {
-      final uri = Uri.parse('${AppConfig.apiBaseUrl}/face/verify');
+      final hasImage = faceData['image_base64'] != null &&
+          faceData['image_base64'].toString().isNotEmpty;
+      final endpoint = hasImage ? '/face/verify' : '/verification/face';
+      final uri = Uri.parse('${AppConfig.apiBaseUrl}$endpoint');
       final response = await _client
           .post(uri, headers: await _headers(), body: jsonEncode(faceData))
-          .timeout(const Duration(seconds: 10));
-
-      if (response.statusCode == 404) {
-        // Fallback to legacy verification route
-        final fallbackUri = Uri.parse('${AppConfig.apiBaseUrl}/verification/face');
-        final fallbackResp = await _client
-            .post(fallbackUri, headers: await _headers(), body: jsonEncode(faceData))
-            .timeout(const Duration(seconds: 10));
-        _handleError(fallbackResp);
-        final data = jsonDecode(fallbackResp.body);
-        if (data['verified'] == true || data['status'] == 'VERIFIED' || data['status'] == 'MATCH') {
-          return 'VERIFIED';
-        } else if (data['status'] == 'MISMATCH') {
-          return 'MISMATCH';
-        }
-        return 'FAILED';
-      }
+          .timeout(const Duration(seconds: 20));
 
       _handleError(response);
       final data = jsonDecode(response.body);
-      if (data['verified'] == true || data['status'] == 'VERIFIED' || data['status'] == 'MATCH') {
+      final status = (data['status'] ?? '').toString().toUpperCase();
+      if (data['verified'] == true || data['match'] == true || status == 'VERIFIED' || status == 'MATCH') {
         return 'VERIFIED';
-      } else if (data['status'] == 'MISMATCH') {
+      } else if (status == 'MISMATCH') {
         return 'MISMATCH';
+      } else if (status == 'MODEL NOT CONNECTED') {
+        return 'MODEL NOT CONNECTED';
       }
       return 'FAILED';
     } catch (e) {
@@ -449,12 +380,13 @@ class ApiService {
       final uri = Uri.parse('${AppConfig.apiBaseUrl}/verification/voice');
       final response = await _client
           .post(uri, headers: await _headers(), body: jsonEncode(voiceData))
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 15));
       _handleError(response);
       final data = jsonDecode(response.body);
-      if (data['verified'] == true || data['status'] == 'VERIFIED' || data['status'] == 'MATCH') {
-        return 'VERIFIED';
-      } else if (data['status'] == 'MISMATCH') {
+      final status = (data['status'] ?? '').toString().toUpperCase();
+      if (data['verified'] == true || data['match'] == true || status == 'VERIFIED' || status == 'MATCH' || status == 'NOT_ENABLED') {
+        return status == 'NOT_ENABLED' ? 'NOT_ENABLED' : 'VERIFIED';
+      } else if (status == 'MISMATCH') {
         return 'MISMATCH';
       }
       return 'FAILED';
@@ -464,10 +396,10 @@ class ApiService {
     }
   }
 
-  /// POST /api/device/heartbeat - Heartbeat signaling
+  /// POST /api/devices - Device registration and heartbeat signaling
   Future<bool> sendHeartbeat(String userId, String deviceId) async {
     try {
-      final uri = Uri.parse('${AppConfig.apiBaseUrl}/device/heartbeat');
+      final uri = Uri.parse('${AppConfig.apiBaseUrl}/devices');
       final response = await _client
           .post(
             uri,
@@ -475,12 +407,13 @@ class ApiService {
             body: jsonEncode({
               'user_id': userId,
               'device_id': deviceId,
-              'timestamp': DateTime.now().toIso8601String(),
-              'status': 'ONLINE',
+              'device_type': 'FLUTTER_GOV_APP',
+              'os_version': defaultTargetPlatform.name,
+              'app_version': '1.0.0',
             }),
           )
-          .timeout(const Duration(seconds: 4));
-      return response.statusCode == 200;
+          .timeout(const Duration(seconds: 10));
+      return response.statusCode == 200 || response.statusCode == 201;
     } catch (e) {
       return false;
     }
@@ -681,21 +614,19 @@ class ApiService {
             uri,
             headers: await _headers(),
             body: jsonEncode({
-              'assigned_user_id': assignedUserId,
+              'user_id': assignedUserId,
               'title': title,
-              'assigned_location': assignedLocation,
-              'target_latitude': targetLatitude,
-              'target_longitude': targetLongitude,
+              'target_location': assignedLocation,
+              'latitude': targetLatitude,
+              'longitude': targetLongitude,
               'description': ?description,
-              'allowed_radius_meters': allowedRadiusMeters,
+              'radius_meters': allowedRadiusMeters,
               'start_time': ?startTime,
               'end_time': ?endTime,
-              'evidence_requirement': evidenceRequirement,
-
               'assigned_by': assignedBy,
             }),
           )
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 15));
       _handleError(response);
       return jsonDecode(response.body);
     } catch (e) {
@@ -704,11 +635,11 @@ class ApiService {
     }
   }
 
-  /// GET /api/assignments/evidence/all - Fetch all evidence submitted across inspections
+  /// GET /api/inspections/evidence - Fetch all evidence submitted across inspections
   Future<List<Map<String, dynamic>>> getAllEvidence() async {
     try {
-      final uri = Uri.parse('${AppConfig.apiBaseUrl}/assignments/evidence/all');
-      final response = await _client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 8));
+      final uri = Uri.parse('${AppConfig.apiBaseUrl}/inspections/evidence');
+      final response = await _client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 15));
       _handleError(response);
       final List data = jsonDecode(response.body);
       return data.cast<Map<String, dynamic>>();
@@ -722,7 +653,7 @@ class ApiService {
   Future<List<Map<String, dynamic>>> getInspectionEvidence(String inspectionId) async {
     try {
       final uri = Uri.parse('${AppConfig.apiBaseUrl}/inspections/$inspectionId/evidence');
-      final response = await _client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 8));
+      final response = await _client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 15));
       _handleError(response);
       final List data = jsonDecode(response.body);
       return data.cast<Map<String, dynamic>>();
@@ -732,7 +663,7 @@ class ApiService {
     }
   }
 
-  /// POST /api/inspections/evidence - Submit inspection evidence record
+  /// POST /api/inspections/evidence - Submit inspection evidence JSON payload (DirectEvidenceUploadRequest)
   Future<Map<String, dynamic>?> submitInspectionEvidence({
     required String inspectionId,
     required String category,
@@ -741,28 +672,33 @@ class ApiService {
     required double gpsAccuracy,
     List<int>? fileBytes,
     String? filename,
+    String evidenceType = 'PHOTO',
+    String? userId,
   }) async {
     try {
       final uri = Uri.parse('${AppConfig.apiBaseUrl}/inspections/evidence');
-      final request = http.MultipartRequest('POST', uri);
-      final headers = await _headers();
-      request.headers.addAll(headers);
-      request.fields['inspection_id'] = inspectionId;
-      request.fields['category'] = category;
-      request.fields['latitude'] = latitude.toString();
-      request.fields['longitude'] = longitude.toString();
-      request.fields['gps_accuracy'] = gpsAccuracy.toString();
-
-      if (fileBytes != null && fileBytes.isNotEmpty) {
-        request.files.add(http.MultipartFile.fromBytes(
-          'file',
-          fileBytes,
-          filename: filename ?? 'evidence.jpg',
-        ));
+      String? imageBase64;
+      if (fileBytes != null && fileBytes.isNotEmpty && evidenceType.toUpperCase() == 'PHOTO') {
+        imageBase64 = 'data:image/jpeg;base64,${base64Encode(fileBytes)}';
       }
 
-      final streamed = await request.send().timeout(const Duration(seconds: 15));
-      final response = await http.Response.fromStream(streamed);
+      final payload = <String, dynamic>{
+        'inspection_id': inspectionId,
+        if (inspectionId.startsWith('asgn-')) 'assignment_id': inspectionId,
+        if (userId != null && userId.isNotEmpty) 'user_id': userId,
+        'evidence_type': evidenceType.toUpperCase(),
+        'image_base64': ?imageBase64,
+        if (imageBase64 == null && filename != null && filename.isNotEmpty) 'file_url': filename,
+        'latitude': latitude,
+        'longitude': longitude,
+        'accuracy': gpsAccuracy,
+        'timestamp': DateTime.now().toUtc().toIso8601String(),
+        'description': category,
+      };
+
+      final response = await _client
+          .post(uri, headers: await _headers(), body: jsonEncode(payload))
+          .timeout(const Duration(seconds: 25));
       _handleError(response);
       return jsonDecode(response.body);
     } catch (e) {
@@ -819,7 +755,7 @@ class ApiService {
   Future<Map<String, dynamic>?> getHealth() async {
     try {
       final uri = Uri.parse('${AppConfig.apiBaseUrl}/health');
-      final response = await _client.get(uri).timeout(const Duration(seconds: 4));
+      final response = await _client.get(uri).timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
       }

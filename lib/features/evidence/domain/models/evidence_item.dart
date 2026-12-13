@@ -37,21 +37,25 @@ class EvidenceItem {
     final rawUrl = (json['image_url'] ?? json['remote_url'] ?? json['file_url'] ?? '').toString();
     final fullUrl = rawUrl.isEmpty
         ? null
-        : (rawUrl.startsWith('http') ? rawUrl : '${AppConfig.mediaBaseUrl}$rawUrl');
+        : ((rawUrl.startsWith('http') || rawUrl.startsWith('data:'))
+            ? rawUrl
+            : '${AppConfig.mediaBaseUrl}$rawUrl');
+    final rawType = (json['type'] ?? json['evidence_type'] ?? 'photo').toString().toLowerCase();
+    final rawTimestamp = json['captured_at'] ?? json['timestamp'] ?? json['created_at'];
 
     return EvidenceItem(
       id: json['evidence_id']?.toString() ?? json['id']?.toString() ?? '',
       inspectionId: json['assignment_id']?.toString() ?? json['inspection_id']?.toString() ?? '',
-      type: (json['type']?.toString().toLowerCase() == 'video') ? EvidenceType.video : EvidenceType.photo,
+      type: rawType == 'video' ? EvidenceType.video : EvidenceType.photo,
       localFilePath: json['local_path']?.toString() ?? '',
       remoteUrl: fullUrl,
-      capturedAt: json['captured_at'] != null
-          ? DateTime.tryParse(json['captured_at'].toString()) ?? DateTime.now()
+      capturedAt: rawTimestamp != null
+          ? DateTime.tryParse(rawTimestamp.toString()) ?? DateTime.now()
           : DateTime.now(),
-      latitude: (json['latitude'] ?? json['lat'] ?? 0.0).toDouble(),
-      longitude: (json['longitude'] ?? json['lng'] ?? json['lon'] ?? 0.0).toDouble(),
+      latitude: ((json['latitude'] ?? json['lat'] ?? 0.0) as num).toDouble(),
+      longitude: ((json['longitude'] ?? json['lng'] ?? json['lon'] ?? 0.0) as num).toDouble(),
       sha256Hash: (json['geohash'] ?? json['sha256_hash'] ?? json['hash'] ?? 'VERIFIED_HASH').toString(),
-      categoryTag: (json['verification_reason'] ?? json['category'] ?? json['submission_status'] ?? 'Field Evidence').toString(),
+      categoryTag: (json['description'] ?? json['verification_reason'] ?? json['category'] ?? json['submission_status'] ?? 'Field Evidence').toString(),
       status: EvidenceUploadStatus.uploaded,
       uploadProgress: 1.0,
     );

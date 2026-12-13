@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/config/app_config.dart';
 
@@ -64,18 +65,17 @@ class RealtimeService {
   int _candidateIndex = 0;
 
   List<String> get _candidateWsUrls {
-    final urls = <String>[];
-    urls.add(AppConfig.wsLiveUrl);
-    final fallbackCandidates = [
-      'ws://127.0.0.1:8000/ws/live',
-      'ws://10.77.108.231:8000/ws/live',
-      'ws://10.162.172.231:8000/ws/live',
-      'ws://10.0.2.2:8000/ws/live',
-      'ws://localhost:8000/ws/live',
-    ];
-    for (final c in fallbackCandidates) {
-      if (!urls.contains(c)) {
-        urls.add(c);
+    final urls = <String>[AppConfig.wsLiveUrl];
+    if (!kReleaseMode && !AppConfig.isProductionBackend) {
+      final fallbackCandidates = [
+        'ws://127.0.0.1:8000/ws/live',
+        'ws://10.0.2.2:8000/ws/live',
+        'ws://localhost:8000/ws/live',
+      ];
+      for (final c in fallbackCandidates) {
+        if (!urls.contains(c)) {
+          urls.add(c);
+        }
       }
     }
     return urls;

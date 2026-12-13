@@ -9,23 +9,37 @@ import '../models/user_location.dart';
 class SupabaseService {
   static SupabaseClient? _client;
 
-  /// Initializes Supabase client if not already initialized
-  static SupabaseClient get client {
+  /// Returns configured Supabase client or null if Supabase env vars were not provided.
+  static SupabaseClient? get clientOrNull {
     if (_client != null) return _client!;
+    if (!AppConfig.isSupabaseConfigured) {
+      return null;
+    }
     try {
       _client = Supabase.instance.client;
     } catch (_) {
-      // In case Supabase has not been initialized via Supabase.initialize() in main
-      developer.log('Supabase instance client accessed prior to initialization or mock mode active.');
+      developer.log('Supabase instance client accessed prior to initialization.');
+      _client = SupabaseClient(AppConfig.supabaseUrl, AppConfig.supabaseAnonKey);
     }
-    return _client ?? SupabaseClient(AppConfig.supabaseUrl, AppConfig.supabaseAnonKey);
+    return _client;
+  }
+
+  /// Initializes Supabase client if not already initialized
+  static SupabaseClient get client {
+    final existing = clientOrNull;
+    if (existing == null) {
+      throw StateError('Supabase is not configured. Pass SUPABASE_URL and SUPABASE_ANON_KEY via --dart-define.');
+    }
+    return existing;
   }
 
   /// Inserts a live location record into Supabase PostgreSQL `location_updates`
   Future<bool> sendLocationUpdate(UserLocation location) async {
+    final sb = clientOrNull;
+    if (sb == null) return false;
     try {
       final payload = location.toSupabaseMap();
-      await client.from('location_updates').insert(payload);
+      await sb.from('location_updates').insert(payload);
       developer.log('Live location successfully pushed to Supabase: ${location.latitude}, ${location.longitude}');
       return true;
     } catch (e, st) {
@@ -36,10 +50,11 @@ class SupabaseService {
 
   /// Synchronizes a batch of offline-queued updates
   Future<int> syncOfflineBatch(List<UserLocation> batch) async {
-    if (batch.isEmpty) return 0;
+    final sb = clientOrNull;
+    if (sb == null || batch.isEmpty) return 0;
     try {
       final payload = batch.map((loc) => loc.toSupabaseMap()).toList();
-      await client.from('location_updates').insert(payload);
+      await sb.from('location_updates').insert(payload);
       developer.log('Successfully synced ${batch.length} offline records to Supabase');
       return batch.length;
     } catch (e) {
@@ -50,8 +65,10 @@ class SupabaseService {
 
   /// Registers a new active tracking session
   Future<bool> startTrackingSession(TrackingSession session) async {
+    final sb = clientOrNull;
+    if (sb == null) return false;
     try {
-      await client.from('tracking_sessions').upsert(session.toJson());
+      await sb.from('tracking_sessions').upsert(session.toJson());
       developer.log('Tracking session ${session.id} registered in Supabase');
       return true;
     } catch (e) {
@@ -62,8 +79,10 @@ class SupabaseService {
 
   /// Concludes an active tracking session
   Future<bool> stopTrackingSession(String sessionId) async {
+    final sb = clientOrNull;
+    if (sb == null) return false;
     try {
-      await client.from('tracking_sessions').update({
+      await sb.from('tracking_sessions').update({
         'is_active': false,
         'ended_at': DateTime.now().toUtc().toIso8601String(),
       }).eq('id', sessionId);

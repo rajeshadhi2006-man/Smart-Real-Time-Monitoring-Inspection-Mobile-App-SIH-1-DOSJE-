@@ -110,17 +110,26 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
             onPressed: isGranted
                 ? null
                 : () async {
+                    if (state == PermissionState.permanentlyDenied) {
+                      await _service.openSystemSettings();
+                      await _loadPermissions();
+                      return;
+                    }
                     final res = await _service.requestPermission(type);
-                    setState(() {
-                      _permissions[type] = res;
-                    });
+                    if (mounted) {
+                      setState(() {
+                        _permissions[type] = res;
+                      });
+                    }
                   },
             style: ElevatedButton.styleFrom(
               backgroundColor: isGranted ? AppColors.statusGreen.withValues(alpha: 0.2) : AppColors.tricolorSaffron,
               elevation: 0,
             ),
             child: Text(
-              isGranted ? 'GRANTED' : 'GRANT',
+              isGranted
+                  ? 'GRANTED'
+                  : (state == PermissionState.permanentlyDenied ? 'SETTINGS' : 'GRANT'),
               style: TextStyle(
                 fontSize: 10,
                 fontWeight: FontWeight.bold,

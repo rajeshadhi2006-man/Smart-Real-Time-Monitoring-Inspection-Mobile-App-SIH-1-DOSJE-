@@ -2,6 +2,7 @@
 import '../../../../core/config/app_config.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_dimensions.dart';
+import '../../../../core/storage/token_storage.dart';
 import '../../../../core/widgets/app_button.dart';
 import '../../../../core/widgets/app_card.dart';
 import '../../../../core/widgets/tricolor_accent_bar.dart';
@@ -69,28 +70,33 @@ class _DiagnosticScreenState extends State<DiagnosticScreen> {
       _backendStatus = 'FAILED';
     }
 
-    // 2. API Connection
+    // 2. API Connection (requires active authenticated session)
     try {
-      final officer = await _apiService.getOfficerProfile();
-      _apiStatus = officer != null ? 'CONNECTED' : 'CONNECTED (DEFAULT)';
+      final token = await TokenStorage().getToken();
+      if (token == null || token.isEmpty) {
+        _apiStatus = 'SIGN-IN REQUIRED';
+        _authStatus = 'UNAUTHENTICATED';
+      } else {
+        final officer = await _apiService.getOfficerProfile();
+        _apiStatus = officer != null ? 'CONNECTED' : 'FAILED';
+        _authStatus = officer != null ? 'CONNECTED' : 'FAILED';
+      }
     } catch (_) {
       _apiStatus = 'FAILED';
+      _authStatus = 'FAILED';
     }
 
     // 3. Supabase Direct Database
     try {
-      final rows = await SupabaseService.client.from('geofences').select('id').limit(1);
-      _supabaseStatus = rows.isNotEmpty ? 'CONNECTED' : 'CONNECTED (EMPTY)';
+      final sb = SupabaseService.clientOrNull;
+      if (sb == null) {
+        _supabaseStatus = 'NOT CONFIGURED';
+      } else {
+        final rows = await sb.from('geofences').select('id').limit(1);
+        _supabaseStatus = rows.isNotEmpty ? 'CONNECTED' : 'CONNECTED (EMPTY)';
+      }
     } catch (_) {
       _supabaseStatus = 'FAILED';
-    }
-
-    // 4. Authentication
-    try {
-      final token = await _apiService.login('rajeshadhi2006@gmail.com', 'Admin@1234');
-      _authStatus = token != null ? 'CONNECTED' : 'FAILED';
-    } catch (_) {
-      _authStatus = 'FAILED';
     }
 
     // 5. Assignments API

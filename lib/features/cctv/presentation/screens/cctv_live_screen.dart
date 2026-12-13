@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../../../../core/config/app_config.dart';
 import '../../../../providers/auth_provider.dart';
@@ -18,7 +20,9 @@ class CctvLiveScreen extends ConsumerStatefulWidget {
 
 class _CctvLiveScreenState extends ConsumerState<CctvLiveScreen> {
   WebSocketChannel? _wsChannel;
-  Timer? _pollingTimer;
+  Timer? _frameTimer;
+  bool _isFetchingFrame = false;
+  Uint8List? _latestFrameBytes;
 
   String _selectedCameraId = 'CCTV-01';
   String _streamStatus = 'CONNECTING';
@@ -37,13 +41,42 @@ class _CctvLiveScreenState extends ConsumerState<CctvLiveScreen> {
     }
     _loadCameras();
     _connectCctvWebSocket();
+    _startFramePolling();
   }
 
   @override
   void dispose() {
     _wsChannel?.sink.close();
-    _pollingTimer?.cancel();
+    _frameTimer?.cancel();
     super.dispose();
+  }
+
+  void _startFramePolling() {
+    _frameTimer?.cancel();
+    _fetchLatestFrame();
+    _frameTimer = Timer.periodic(const Duration(milliseconds: 300), (_) {
+      _fetchLatestFrame();
+    });
+  }
+
+  Future<void> _fetchLatestFrame() async {
+    if (_isFetchingFrame || !mounted) return;
+    _isFetchingFrame = true;
+    try {
+      final resp = await http
+          .get(Uri.parse(_frameSnapshotUrl))
+          .timeout(const Duration(seconds: 4));
+      if (!mounted) return;
+      if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+        setState(() {
+          _latestFrameBytes = resp.bodyBytes;
+        });
+      }
+    } catch (_) {
+      // Non-fatal frame poll timeout; WS telemetry remains active
+    } finally {
+      _isFetchingFrame = false;
+    }
   }
 
   Future<void> _loadCameras() async {
@@ -60,10 +93,9 @@ class _CctvLiveScreenState extends ConsumerState<CctvLiveScreen> {
 
   void _connectCctvWebSocket() {
     try {
-      final base = AppConfig.apiBaseUrl
-          .replaceAll('http://', 'ws://')
-          .replaceAll('https://', 'wss://')
-          .replaceAll('/api', '');
+      final base = AppConfig.mediaBaseUrl
+          .replaceFirst('http://', 'ws://')
+          .replaceFirst('https://', 'wss://');
       final wsUrl = '$base/ws/cctv/$_selectedCameraId';
 
       _wsChannel?.sink.close();
@@ -73,13 +105,14 @@ class _CctvLiveScreenState extends ConsumerState<CctvLiveScreen> {
         (message) {
           try {
             final data = jsonDecode(message.toString());
+            final counts = data['counts'] is Map ? data['counts'] as Map : const {};
             if (mounted) {
               setState(() {
                 _streamStatus = (data['status'] ?? 'ONLINE').toString().toUpperCase();
                 _fps = (data['fps'] as num?)?.toDouble() ?? 0.0;
-                _latencyMs = (data['latency_ms'] as num?)?.toDouble() ?? 0.0;
-                _personCount = (data['person_count'] as num?)?.toInt() ?? 0;
-                _vehicleCount = (data['vehicle_count'] as num?)?.toInt() ?? 0;
+                _latencyMs = ((data['inference_latency_ms'] ?? data['latency_ms']) as num?)?.toDouble() ?? 0.0;
+                _personCount = ((counts['person'] ?? data['person_count']) as num?)?.toInt() ?? 0;
+                _vehicleCount = ((counts['vehicle'] ?? data['vehicle_count']) as num?)?.toInt() ?? 0;
                 _detections = (data['detections'] as List?) ?? [];
               });
             }
@@ -97,9 +130,8 @@ class _CctvLiveScreenState extends ConsumerState<CctvLiveScreen> {
     }
   }
 
-  String get _mjpegStreamUrl {
-    final base = AppConfig.apiBaseUrl.replaceAll('/api', '');
-    return '$base/api/cctv/$_selectedCameraId/stream';
+  String get _frameSnapshotUrl {
+    return '${AppConfig.mediaBaseUrl}/api/cctv/$_selectedCameraId/frame';
   }
 
   @override
@@ -185,31 +217,32 @@ class _CctvLiveScreenState extends ConsumerState<CctvLiveScreen> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Image.network(
-                      _mjpegStreamUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) {
-                        return Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Icon(Icons.videocam_off, color: Colors.white38, size: 42),
-                              const SizedBox(height: 8),
-                              const Text(
-                                'CCTV Feed Connecting / Ingest Active',
-                                style: TextStyle(color: Colors.white70, fontSize: 12),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                _mjpegStreamUrl,
-                                style: const TextStyle(color: Colors.white30, fontSize: 10),
-                                textAlign: TextAlign.center,
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
+                    if (_latestFrameBytes != null)
+                      Image.memory(
+                        _latestFrameBytes!,
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                      )
+                    else
+                      Center(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(Icons.videocam_off, color: Colors.white38, size: 42),
+                            const SizedBox(height: 8),
+                            Text(
+                              'CCTV Feed $_streamStatus — Waiting for camera frames',
+                              style: const TextStyle(color: Colors.white70, fontSize: 12),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _frameSnapshotUrl,
+                              style: const TextStyle(color: Colors.white30, fontSize: 10),
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
+                      ),
                     // OSD Overlay
                     Positioned(
                       top: 8,

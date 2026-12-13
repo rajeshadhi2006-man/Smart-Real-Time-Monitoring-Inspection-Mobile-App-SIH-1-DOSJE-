@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_dimensions.dart';
 import '../../../../core/widgets/app_background.dart';
 import '../../../../core/widgets/app_button.dart';
+import '../../../../services/location_service.dart';
+import '../../../../services/permission_service.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../domain/models/evidence_item.dart';
 import '../providers/evidence_provider.dart';
 
@@ -22,6 +27,8 @@ class EvidenceCaptureScreen extends ConsumerStatefulWidget {
 }
 
 class _EvidenceCaptureScreenState extends ConsumerState<EvidenceCaptureScreen> {
+  final ImagePicker _picker = ImagePicker();
+  final PermissionService _permissionService = PermissionService();
   String _selectedCategory = 'Infrastructure';
   bool _isCapturing = false;
 
@@ -34,29 +41,115 @@ class _EvidenceCaptureScreenState extends ConsumerState<EvidenceCaptureScreen> {
     'Fire Safety & Access Ramps',
   ];
 
-  Future<void> _capturePhoto() async {
-    setState(() => _isCapturing = true);
-    await ref.read(evidenceStateProvider.notifier).addSimulatedEvidence(
-          inspectionId: widget.inspectionId,
-          type: EvidenceType.photo,
-          categoryTag: _selectedCategory,
-          lat: 11.016844,
-          lon: 76.955832,
+  Future<Position?> _acquireCurrentGps() async {
+    final locState = ref.read(locationTrackingProvider);
+    final locPerm = await _permissionService.requestPermission(PermissionType.location);
+    if (locPerm != PermissionState.granted) {
+      return null;
+    }
+    try {
+      return await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 10),
+      );
+    } catch (_) {
+      final cached = locState.currentLocation;
+      if (cached != null) {
+        return Position(
+          longitude: cached.longitude,
+          latitude: cached.latitude,
+          timestamp: cached.timestamp,
+          accuracy: cached.accuracy,
+          altitude: cached.altitude,
+          altitudeAccuracy: 0.0,
+          heading: cached.heading,
+          headingAccuracy: 0.0,
+          speed: cached.speed,
+          speedAccuracy: 0.0,
         );
-    setState(() => _isCapturing = false);
+      }
+      return null;
+    }
   }
 
-  Future<void> _recordVideo() async {
+  Future<void> _captureMedia(EvidenceType type) async {
     setState(() => _isCapturing = true);
-    await ref.read(evidenceStateProvider.notifier).addSimulatedEvidence(
-          inspectionId: widget.inspectionId,
-          type: EvidenceType.video,
-          categoryTag: _selectedCategory,
-          lat: 11.016844,
-          lon: 76.955832,
+    try {
+      final camPerm = await _permissionService.requestPermission(PermissionType.camera);
+      if (camPerm != PermissionState.granted) {
+        throw Exception('Camera permission is required to capture inspection evidence.');
+      }
+
+      if (type == EvidenceType.video) {
+        final micPerm = await _permissionService.requestPermission(PermissionType.microphone);
+        if (micPerm != PermissionState.granted) {
+          throw Exception('Microphone permission is required for video evidence.');
+        }
+      }
+
+      final XFile? file = type == EvidenceType.photo
+          ? await _picker.pickImage(
+              source: ImageSource.camera,
+              imageQuality: 75,
+              maxWidth: 1280,
+            )
+          : await _picker.pickVideo(
+              source: ImageSource.camera,
+              maxDuration: const Duration(seconds: 30),
+            );
+
+      if (file == null) {
+        return; // User cancelled camera
+      }
+
+      final pos = await _acquireCurrentGps();
+      if (pos == null) {
+        throw Exception('Live GPS fix is required for geo-tagged evidence.');
+      }
+
+      final bytes = await file.readAsBytes();
+      final officerId = ref.read(authStateProvider).user?.officerId;
+
+      await ref.read(evidenceStateProvider.notifier).captureAndUploadEvidence(
+            inspectionId: widget.inspectionId,
+            type: type,
+            categoryTag: _selectedCategory,
+            fileBytes: bytes,
+            localFilePath: file.path,
+            filename: file.name,
+            lat: pos.latitude,
+            lon: pos.longitude,
+            accuracy: pos.accuracy,
+            userId: officerId,
+          );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '${type == EvidenceType.photo ? 'Photo' : 'Video'} evidence uploaded with SHA-256 & GPS.',
+            ),
+            backgroundColor: AppColors.neonEmerald,
+          ),
         );
-    setState(() => _isCapturing = false);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isCapturing = false);
+    }
   }
+
+  Future<void> _capturePhoto() => _captureMedia(EvidenceType.photo);
+
+  Future<void> _recordVideo() => _captureMedia(EvidenceType.video);
 
   @override
   Widget build(BuildContext context) {
@@ -367,7 +460,7 @@ class _EvidenceCaptureScreenState extends ConsumerState<EvidenceCaptureScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                'Hash: ${item.sha256Hash.substring(0, 16)}...',
+                                'Hash: ${item.sha256Hash.length > 16 ? '${item.sha256Hash.substring(0, 16)}...' : item.sha256Hash}',
                                 style: const TextStyle(
                                   fontSize: 10,
                                   fontFamily: 'monospace',

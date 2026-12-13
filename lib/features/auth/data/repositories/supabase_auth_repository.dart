@@ -1,9 +1,10 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../core/config/app_config.dart';
 import '../../domain/models/user_profile.dart';
 import '../../domain/repositories/auth_repository.dart';
 import 'mock_auth_repository.dart';
 
-/// Supabase Authentication Implementation with automatic mock fallback
+/// Supabase Authentication Implementation with gated dev-only mock fallback
 class SupabaseAuthRepository implements AuthRepository {
   final SupabaseClient? _client;
   final MockAuthRepository _mockFallback = MockAuthRepository();
@@ -13,12 +14,12 @@ class SupabaseAuthRepository implements AuthRepository {
   @override
   Future<UserProfile?> getCurrentUser() async {
     if (_client == null) {
-      return _mockFallback.getCurrentUser();
+      return AppConfig.allowMockFallback ? _mockFallback.getCurrentUser() : null;
     }
 
     final user = _client.auth.currentUser;
     if (user == null) {
-      return _mockFallback.getCurrentUser();
+      return AppConfig.allowMockFallback ? _mockFallback.getCurrentUser() : null;
     }
 
     try {
@@ -42,7 +43,7 @@ class SupabaseAuthRepository implements AuthRepository {
         assignedDistrict: 'Coimbatore',
       );
     } catch (_) {
-      return _mockFallback.getCurrentUser();
+      return AppConfig.allowMockFallback ? _mockFallback.getCurrentUser() : null;
     }
   }
 
@@ -52,10 +53,13 @@ class SupabaseAuthRepository implements AuthRepository {
     required String password,
   }) async {
     if (_client == null) {
-      return _mockFallback.loginWithEmailPassword(
-        email: email,
-        password: password,
-      );
+      if (AppConfig.allowMockFallback) {
+        return _mockFallback.loginWithEmailPassword(
+          email: email,
+          password: password,
+        );
+      }
+      throw Exception('Supabase client is not initialized.');
     }
 
     try {
@@ -81,11 +85,13 @@ class SupabaseAuthRepository implements AuthRepository {
             assignedDistrict: 'Coimbatore',
           );
     } catch (e) {
-      // Fallback for demo credentials if network or invalid credentials
-      return _mockFallback.loginWithEmailPassword(
-        email: email,
-        password: password,
-      );
+      if (AppConfig.allowMockFallback) {
+        return _mockFallback.loginWithEmailPassword(
+          email: email,
+          password: password,
+        );
+      }
+      rethrow;
     }
   }
 

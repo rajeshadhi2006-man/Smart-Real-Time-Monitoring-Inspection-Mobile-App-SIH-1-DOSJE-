@@ -16,20 +16,25 @@ class AppConfig {
   // Environment defines (configurable via --dart-define)
   static const String supabaseUrl = String.fromEnvironment(
     'SUPABASE_URL',
-    defaultValue: 'https://ctmkpwwbdexwkakuqpat.supabase.co',
+    defaultValue: '',
   );
 
   static const String supabaseAnonKey = String.fromEnvironment(
     'SUPABASE_ANON_KEY',
-    defaultValue:
-        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImN0bWtwd3diZGV4d2tha3VxcGF0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg6MDk4MDAsImV4cCI6MjEwNDE4NTgwMH0.ilxOvgsxXQoD3Rh6pZgmfiEMET5u3RtS-B0W_kOEhLU',
+    defaultValue: '',
   );
 
-  // Target Backend Hosts
+  static bool get isSupabaseConfigured =>
+      supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty;
+
+  // Production Cloud Backend URL (override at build time with --dart-define=API_BASE_URL=https://...)
+  static const String productionDefaultHost = 'https://sih-command-backend.onrender.com';
+
+  // Target Development Hosts (not used in kReleaseMode)
   static const String androidEmulatorHost = 'http://10.0.2.2:8000';
   static const String physicalDeviceHost = String.fromEnvironment(
     'PHYSICAL_DEVICE_HOST',
-    defaultValue: 'http://10.77.108.231:8000',
+    defaultValue: 'http://127.0.0.1:8000',
   );
   static const String webLocalhostHost = 'http://localhost:8000';
 
@@ -42,7 +47,9 @@ class AppConfig {
 
   /// Sets or updates the active discovered backend base URL
   static void setResolvedBaseUrl(String url) {
-    _resolvedBaseUrl = url.endsWith('/api') ? url : '$url/api';
+    final trimmed = url.trim().replaceAll(RegExp(r'/+$'), '');
+    if (trimmed.isEmpty) return;
+    _resolvedBaseUrl = trimmed.endsWith('/api') ? trimmed : '$trimmed/api';
   }
 
   /// Dynamically computes the active FastAPI REST API base URL
@@ -53,14 +60,21 @@ class AppConfig {
 
     const override = String.fromEnvironment('API_BASE_URL', defaultValue: '');
     if (override.isNotEmpty) {
-      return override.endsWith('/api') ? override : '$override/api';
+      final clean = override.trim().replaceAll(RegExp(r'/+$'), '');
+      return clean.endsWith('/api') ? clean : '$clean/api';
     }
 
     const backendUrl = String.fromEnvironment('BACKEND_URL', defaultValue: '');
     if (backendUrl.isNotEmpty) {
-      return backendUrl.endsWith('/api') ? backendUrl : '$backendUrl/api';
+      final clean = backendUrl.trim().replaceAll(RegExp(r'/+$'), '');
+      return clean.endsWith('/api') ? clean : '$clean/api';
     }
 
+    if (kReleaseMode) {
+      return '$productionDefaultHost/api';
+    }
+
+    if (targetHostOverride == 'production') return '$productionDefaultHost/api';
     if (targetHostOverride == 'emulator') return '$androidEmulatorHost/api';
     if (targetHostOverride == 'physical') return '$physicalDeviceHost/api';
     if (targetHostOverride == 'localhost' || targetHostOverride == 'web') return '$webLocalhostHost/api';
@@ -74,20 +88,26 @@ class AppConfig {
     return '$webLocalhostHost/api';
   }
 
+  static bool get isProductionBackend => apiBaseUrl.startsWith('https://');
+
   /// Base host for serving static files, images, and evidence media
   static String get mediaBaseUrl {
-    return apiBaseUrl.replaceAll('/api', '');
+    return apiBaseUrl.replaceAll(RegExp(r'/api$'), '');
   }
 
   /// Live WebSocket stream for real-time geofence, telemetry & alert events
   static String get wsLiveUrl {
-    final base = apiBaseUrl.replaceAll('http://', 'ws://').replaceAll('https://', 'wss://').replaceAll('/api', '');
+    final base = mediaBaseUrl
+        .replaceFirst('http://', 'ws://')
+        .replaceFirst('https://', 'wss://');
     return '$base/ws/live';
   }
 
   /// Location WebSocket stream for user-specific real-time telemetry
   static String wsLocationUrl(String userId) {
-    final base = apiBaseUrl.replaceAll('http://', 'ws://').replaceAll('https://', 'wss://').replaceAll('/api', '');
+    final base = mediaBaseUrl
+        .replaceFirst('http://', 'ws://')
+        .replaceFirst('https://', 'wss://');
     return '$base/ws/location/$userId';
   }
 
@@ -95,6 +115,8 @@ class AppConfig {
     'USE_MOCK_FALLBACK',
     defaultValue: false,
   );
+
+  static bool get allowMockFallback => !kReleaseMode && useMockFallback;
 
   static const bool enableMockLocationDetection = bool.fromEnvironment(
     'ENABLE_MOCK_LOCATION_DETECTION',
@@ -107,8 +129,11 @@ class AppConfig {
   /// Minimum required GPS accuracy before allowing check-in (meters)
   static const double minGpsAccuracyMeters = 25.0;
 
-  static const String tamperEvidenceSalt = String.fromEnvironment(
+  static const String _envTamperSalt = String.fromEnvironment(
     'TAMPER_EVIDENCE_SALT',
-    defaultValue: 'mosje_sih_secure_salt_2026',
+    defaultValue: '',
   );
+
+  static String get tamperEvidenceSalt =>
+      _envTamperSalt.isNotEmpty ? _envTamperSalt : (kReleaseMode ? '' : 'mosje_sih_dev_salt');
 }
