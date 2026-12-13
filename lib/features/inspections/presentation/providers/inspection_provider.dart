@@ -88,7 +88,7 @@ class InspectionNotifier extends StateNotifier<InspectionState> {
 
   void handleRealtimeEvent(Map<String, dynamic> data) {
     final String event = (data['event'] ?? data['type'] ?? '').toString().toUpperCase();
-    if (event.contains('INSPECTION')) {
+    if (event.contains('INSPECTION') || event.contains('ASSIGNMENT')) {
       fetchInspections();
     }
   }

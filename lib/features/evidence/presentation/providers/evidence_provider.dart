@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/security/evidence_hasher.dart';
+import '../../../../providers/realtime_connection_provider.dart';
 import '../../../../services/api_service.dart';
 import '../../domain/models/evidence_item.dart';
 
@@ -115,5 +116,16 @@ class EvidenceNotifier extends StateNotifier<List<EvidenceItem>> {
 final evidenceStateProvider =
     StateNotifierProvider<EvidenceNotifier, List<EvidenceItem>>((ref) {
   final apiService = ref.watch(apiServiceProvider);
-  return EvidenceNotifier(apiService);
+  final notifier = EvidenceNotifier(apiService);
+
+  ref.listen<AsyncValue<Map<String, dynamic>>>(realtimeEventProvider, (previous, next) {
+    next.whenData((data) {
+      final String event = (data['event'] ?? data['type'] ?? '').toString().toUpperCase();
+      if (event.contains('EVIDENCE') || event.contains('INSPECTION')) {
+        notifier.loadEvidence();
+      }
+    });
+  });
+
+  return notifier;
 });
