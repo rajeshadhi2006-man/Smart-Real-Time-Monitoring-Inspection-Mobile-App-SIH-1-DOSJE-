@@ -9,7 +9,7 @@ import math
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Generator, Tuple
 from .yolo_service import yolo_service
-from ..config import CCTV_SOURCE_URL, CCTV_MAX_FPS, FRAME_SKIP
+from ..config import CCTV_SOURCE_URL, CCTV_MAX_FPS, FRAME_SKIP, IS_PRODUCTION
 from ..database import execute_commit
 
 logger = logging.getLogger("cctv_stream")
@@ -100,9 +100,22 @@ class CCTVStreamManager:
                 pass
             self.cap = None
 
+    def _is_local_camera_unsupported(self, dev_idx: int) -> bool:
+        """Returns True in headless cloud containers where local /dev/video* hardware does not exist."""
+        if os.name == "nt":
+            return False
+        if not os.path.exists(f"/dev/video{dev_idx}") and (IS_PRODUCTION or os.getenv("RENDER", "").lower() == "true"):
+            return True
+        return not os.path.exists(f"/dev/video{dev_idx}")
+
     def set_source(self, new_source: str):
         """Dynamically updates the CCTV video source URL or device index."""
         cleaned = str(new_source).strip()
+        if cleaned.isdigit() and self._is_local_camera_unsupported(int(cleaned)):
+            self.last_error_message = (
+                f"Local camera index '{cleaned}' is unavailable on headless Linux server; staying in cloud ingest standby."
+            )
+            cleaned = "ingest"
         now = time.time()
         with self.lock:
             # If already streaming actively or currently attempting to connect, avoid duplicate resets
@@ -118,7 +131,7 @@ class CCTVStreamManager:
             print(f"[CCTV] Switching video source to: {cleaned}")
             self.source_url = cleaned
             self.is_fallback = (cleaned.lower() == "demo")
-            self.status = "CONNECTING"
+            self.status = "STANDBY" if cleaned.lower() in ("ingest", "none", "cloud", "") else "CONNECTING"
             if self.cap:
                 try:
                     self.cap.release()
@@ -133,32 +146,35 @@ class CCTVStreamManager:
 
     def _safe_open_device(self, dev_idx: int, timeout_sec: Optional[float] = None) -> Optional[cv2.VideoCapture]:
         """Safely and rapidly opens a local camera index without DirectShow graph rebuilding."""
+        if self._is_local_camera_unsupported(dev_idx):
+            return None
         res: Dict[str, Any] = {"cap": None}
         effective_timeout = timeout_sec if timeout_sec is not None else (5.0 if dev_idx == 1 else 2.5)
 
         def _try_open():
-            # 1. Hardware DirectShow (native, fast lock without pre-setting formats that cause graph reset)
-            try:
-                c = cv2.VideoCapture(dev_idx, cv2.CAP_DSHOW)
-                if c and c.isOpened():
-                    c.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                    # Phone Link can take 0.2s - 1.5s to deliver its first frame after opening.
-                    # Poll up to 10 times at 150ms intervals so we don't prematurely abort the handshake.
-                    for _ in range(10):
+            # 1. Hardware DirectShow on Windows only
+            if os.name == "nt":
+                try:
+                    c = cv2.VideoCapture(dev_idx, cv2.CAP_DSHOW)
+                    if c and c.isOpened():
+                        c.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                        # Phone Link can take 0.2s - 1.5s to deliver its first frame after opening.
+                        # Poll up to 10 times at 150ms intervals so we don't prematurely abort the handshake.
+                        for _ in range(10):
+                            try:
+                                ret, test_frame = c.read()
+                                if ret and test_frame is not None and test_frame.size > 0:
+                                    res["cap"] = c
+                                    return
+                            except (Exception, BaseException):
+                                break
+                            time.sleep(0.15)
                         try:
-                            ret, test_frame = c.read()
-                            if ret and test_frame is not None and test_frame.size > 0:
-                                res["cap"] = c
-                                return
+                            c.release()
                         except (Exception, BaseException):
-                            break
-                        time.sleep(0.15)
-                    try:
-                        c.release()
-                    except (Exception, BaseException):
-                        pass
-            except (Exception, BaseException):
-                pass
+                            pass
+                except (Exception, BaseException):
+                    pass
 
             # 2. Standard Media Backend Fallback
             try:
@@ -196,6 +212,15 @@ class CCTVStreamManager:
             target = int(source)
 
         if isinstance(target, int):
+            if self._is_local_camera_unsupported(target):
+                self.last_error_message = (
+                    f"Local camera index '{target}' is not present on this server; switched to cloud ingest standby."
+                )
+                self.source_url = "ingest"
+                self.status = "STANDBY"
+                self.is_fallback = False
+                return None
+
             # Prioritize requested index first with tailored timeout
             cap = self._safe_open_device(target)
             if cap:

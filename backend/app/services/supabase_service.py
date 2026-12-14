@@ -1,5 +1,7 @@
 import os
+import time
 import uuid
+import socket
 import logging
 from typing import Dict, Any, List, Optional
 from ..config import SUPABASE_URL, SUPABASE_KEY, SUPABASE_SERVICE_ROLE_KEY, DATABASE_MODE
@@ -7,6 +9,54 @@ from ..config import SUPABASE_URL, SUPABASE_KEY, SUPABASE_SERVICE_ROLE_KEY, DATA
 logger = logging.getLogger("supabase_service")
 
 _supabase_client = None
+_supabase_circuit_open_until: float = 0.0
+_SUPABASE_COOLDOWN_SECONDS = 180.0
+
+
+def _is_network_error(exc: Exception) -> bool:
+    if isinstance(exc, (socket.gaierror, TimeoutError, ConnectionError, OSError)):
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "name or service not known",
+            "nodename nor servname",
+            "temporary failure in name resolution",
+            "getaddrinfo failed",
+            "connecterror",
+            "connection refused",
+            "timed out",
+        )
+    )
+
+
+def _trip_supabase_circuit(context: str, exc: Exception) -> None:
+    global _supabase_circuit_open_until
+    if _is_network_error(exc):
+        now = time.monotonic()
+        was_open = now < _supabase_circuit_open_until
+        _supabase_circuit_open_until = now + _SUPABASE_COOLDOWN_SECONDS
+        if not was_open:
+            logger.warning(
+                f"Supabase unreachable during {context} ({exc}); failing fast to SQLite for {int(_SUPABASE_COOLDOWN_SECONDS)}s."
+            )
+
+
+def _is_supabase_available() -> bool:
+    if DATABASE_MODE == "local":
+        return False
+    if time.monotonic() < _supabase_circuit_open_until:
+        return False
+    return get_supabase_client() is not None
+
+
+def is_supabase_healthy() -> bool:
+    return (
+        DATABASE_MODE != "local"
+        and time.monotonic() >= _supabase_circuit_open_until
+        and get_supabase_client() is not None
+    )
 
 def to_supabase_uuid(raw_id: str) -> str:
     """Normalizes string identifiers (e.g. 'geo-p001') into deterministic RFC 4122 UUIDs for Postgres UUID columns."""
@@ -35,6 +85,8 @@ def execute_supabase_upsert(table: str, data: Dict[str, Any], on_conflict: Optio
     """
     Directly upserts a record to Supabase PostgreSQL cloud table.
     """
+    if not _is_supabase_available():
+        return data
     client = get_supabase_client()
     if not client:
         logger.warning(f"Supabase client unavailable for upsert to '{table}'.")
@@ -45,6 +97,7 @@ def execute_supabase_upsert(table: str, data: Dict[str, Any], on_conflict: Optio
         res = query.execute()
         return res.data[0] if res.data else data
     except Exception as e:
+        _trip_supabase_circuit(f"upsert '{table}'", e)
         logger.error(f"Supabase upsert failure on table '{table}': {e}")
         return data
 
@@ -52,6 +105,8 @@ def execute_supabase_select(table: str, query_filter: Optional[Dict[str, Any]] =
     """
     Directly queries records from Supabase PostgreSQL cloud table.
     """
+    if not _is_supabase_available():
+        return []
     client = get_supabase_client()
     if not client:
         return []
@@ -65,6 +120,7 @@ def execute_supabase_select(table: str, query_filter: Optional[Dict[str, Any]] =
         res = query.execute()
         return res.data or []
     except Exception as e:
+        _trip_supabase_circuit(f"select '{table}'", e)
         logger.error(f"Supabase query failure on table '{table}': {e}")
         return []
 
@@ -72,6 +128,8 @@ def execute_supabase_delete(table: str, match: Dict[str, Any]) -> bool:
     """
     Deletes records matching criteria from Supabase table.
     """
+    if not _is_supabase_available():
+        return False
     client = get_supabase_client()
     if not client:
         return False
@@ -82,6 +140,7 @@ def execute_supabase_delete(table: str, match: Dict[str, Any]) -> bool:
         query.execute()
         return True
     except Exception as e:
+        _trip_supabase_circuit(f"delete '{table}'", e)
         logger.error(f"Supabase delete failure on table '{table}': {e}")
         return False
 
@@ -167,6 +226,9 @@ def sync_supabase_to_sqlite():
         if persons:
             logger.info(f"Authoritative sync: {len(persons)} persons synced from Supabase.")
     except Exception as e:
+        if _is_network_error(e):
+            _trip_supabase_circuit("startup sync 'persons'", e)
+            return
         logger.debug(f"Persons table not present or sync notice: {e}")
 
     # 1. Sync Profiles
@@ -215,6 +277,9 @@ def sync_supabase_to_sqlite():
                 logger.debug(f"Profile skip {p_id}: {pe}")
         logger.info(f"Authoritative sync: {len(profiles)} profiles synced from Supabase.")
     except Exception as e:
+        if _is_network_error(e):
+            _trip_supabase_circuit("startup sync 'profiles'", e)
+            return
         logger.error(f"Error syncing profiles from Supabase: {e}")
 
     # 2. Sync Geofences
@@ -254,6 +319,9 @@ def sync_supabase_to_sqlite():
             )
         logger.info(f"Authoritative sync: {len(geofences)} geofences synced from Supabase.")
     except Exception as e:
+        if _is_network_error(e):
+            _trip_supabase_circuit("startup sync 'geofences'", e)
+            return
         logger.error(f"Error syncing geofences from Supabase: {e}")
 
     # 3. Sync Geofence Assignments
@@ -280,4 +348,7 @@ def sync_supabase_to_sqlite():
             )
         logger.info(f"Authoritative sync: {len(assignments)} assignments synced from Supabase.")
     except Exception as e:
+        if _is_network_error(e):
+            _trip_supabase_circuit("startup sync 'geofence_assignments'", e)
+            return
         logger.error(f"Error syncing assignments from Supabase: {e}")

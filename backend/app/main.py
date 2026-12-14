@@ -113,23 +113,34 @@ def on_startup():
 # HEALTH CHECK & SYSTEM STATUS
 # ========================================================================
 @app.get("/health")
-def health_check():
+async def health_check():
     """
-    Public production health check endpoint for Cloudflare, ALB, and monitors.
-    Returns real status of Database, Supabase client, YOLO11, and CCTV.
+    Public production health check endpoint for Render, Cloudflare, ALB, and monitors.
+    Stays non-blocking on the event loop so threadpool/DNS bursts never trigger 5s timeouts.
     """
+    import asyncio
+    import sqlite3
+    from .database import DB_PATH
+
+    def _quick_db_ping() -> bool:
+        conn = sqlite3.connect(DB_PATH, timeout=1.0)
+        try:
+            row = conn.execute("SELECT 1").fetchone()
+            return bool(row and row[0] == 1)
+        finally:
+            conn.close()
+
     db_ok = False
     try:
-        res = query_one("SELECT 1 as alive")
-        db_ok = bool(res and res.get("alive") == 1)
+        db_ok = await asyncio.wait_for(asyncio.to_thread(_quick_db_ping), timeout=1.5)
     except Exception as e:
-        logger.error(f"Health check DB error: {e}")
+        logger.warning(f"Health check DB ping warning: {e}")
         db_ok = False
 
     supabase_connected = False
     try:
-        from .services.supabase_service import get_supabase_client
-        supabase_connected = get_supabase_client() is not None
+        from .services.supabase_service import is_supabase_healthy
+        supabase_connected = is_supabase_healthy()
     except Exception:
         supabase_connected = False
 
