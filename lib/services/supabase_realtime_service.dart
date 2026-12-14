@@ -121,7 +121,7 @@ class SupabaseRealtimeService {
     }
   }
 
-  /// Looks up a registered user in the shared Supabase `profiles` or `users` table.
+  /// Looks up an enrolled person in the shared Supabase `profiles`, `users`, or `user_face_embeddings` table.
   Future<UserModel?> fetchUserByIdentifier(String identifier) async {
     final sb = client;
     if (sb == null) return null;
@@ -148,10 +148,36 @@ class SupabaseRealtimeService {
           .or('email.ilike.$clean,user_id.ilike.$clean')
           .limit(1);
       if (users.isNotEmpty) {
-        return UserModel.fromJson(Map<String, dynamic>.from(users.first));
+        final row = Map<String, dynamic>.from(users.first);
+        final rowEmail = (row['email'] ?? '').toString().trim();
+        if (rowEmail.isNotEmpty) {
+          return UserModel.fromJson(row);
+        }
       }
     } catch (e) {
       debugPrint('[Supabase] users lookup note: $e');
+    }
+
+    try {
+      final embRows = await sb
+          .from('user_face_embeddings')
+          .select('user_id,officer_id,full_name')
+          .or('user_id.ilike.$clean,officer_id.ilike.$clean')
+          .limit(1);
+      if (embRows.isNotEmpty) {
+        final row = Map<String, dynamic>.from(embRows.first);
+        final uid = (row['user_id'] ?? '').toString();
+        return UserModel(
+          id: uid,
+          officerId: (row['officer_id'] ?? uid).toString(),
+          fullName: (row['full_name'] ?? 'Enrolled Officer').toString(),
+          email: uid.contains('@') ? uid : '',
+          role: 'OFFICER',
+          department: 'Field Surveillance Unit',
+        );
+      }
+    } catch (e) {
+      debugPrint('[Supabase] user_face_embeddings lookup note: $e');
     }
 
     return null;
@@ -346,6 +372,9 @@ class SupabaseRealtimeService {
     required String userId,
     required String officerId,
     String? fullName,
+    String? email,
+    String? department,
+    String? role,
   }) async {
     final sb = client;
     if (sb == null) return;
@@ -362,14 +391,21 @@ class SupabaseRealtimeService {
       }, onConflict: 'device_id');
     } catch (_) {}
 
-    try {
-      await sb.from('users').upsert({
-        'user_id': userId,
-        'full_name': fullName ?? 'Field Officer',
-        'status': 'online',
-        'updated_at': nowIso,
-      }, onConflict: 'user_id');
-    } catch (_) {}
+    // Only upsert into `users` when a real unique email is known so we never create email-less duplicates
+    final cleanEmail = (email ?? '').trim();
+    if (cleanEmail.isNotEmpty) {
+      try {
+        await sb.from('users').upsert({
+          'user_id': userId,
+          'full_name': fullName ?? 'Field Officer',
+          'email': cleanEmail,
+          'department': department ?? 'Field Operations',
+          'role': role ?? 'OFFICER',
+          'status': 'online',
+          'updated_at': nowIso,
+        }, onConflict: 'user_id');
+      } catch (_) {}
+    }
   }
 
   /// Records a real geofence ENTRY/EXIT event directly in shared Supabase `geofence_events`.

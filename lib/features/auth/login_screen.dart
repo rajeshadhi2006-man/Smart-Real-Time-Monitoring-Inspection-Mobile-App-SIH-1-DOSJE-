@@ -6,7 +6,9 @@ import '../../core/config/api_config.dart';
 import '../../core/config/app_config.dart';
 import '../../core/widgets/govt_emblem_header.dart';
 import '../../core/widgets/sovereign_colorful_background.dart';
+import '../../models/user_model.dart';
 import '../../providers/app_providers.dart';
+import '../../services/auth_service.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -22,8 +24,47 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _hostController = TextEditingController(text: ApiConfig.customHost);
 
   bool _isLoading = false;
+  bool _isCheckingEmail = false;
+  UserModel? _verifiedEnrolledUser;
   String? _errorMessage;
   bool _obscurePassword = true;
+
+  Future<void> _verifyEnrolledEmail() async {
+    final input = _usernameController.text.trim();
+    if (input.isEmpty) {
+      setState(() {
+        _verifiedEnrolledUser = null;
+        _errorMessage = "Enter your enrolled unique Email ID first.";
+      });
+      return;
+    }
+
+    setState(() {
+      _isCheckingEmail = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final found = await AuthService().resolveEnrolledPerson(input);
+      if (!mounted) return;
+      setState(() {
+        _isCheckingEmail = false;
+        _verifiedEnrolledUser = found;
+        if (found == null) {
+          _errorMessage = "Not enrolled on Main Web: '$input' was not found. Use the unique Email ID enrolled on Main Web.";
+        } else if (found.email.isNotEmpty) {
+          _usernameController.text = found.email;
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isCheckingEmail = false;
+        _verifiedEnrolledUser = null;
+        _errorMessage = e.toString().replaceAll("Exception: ", "");
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -52,11 +93,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         if (authState.hasError) {
           final errStr = authState.error.toString().replaceAll("Exception: ", "");
           setState(() {
-            _errorMessage = "Gateway Error: $errStr\nCheck Gateway IP (${ApiConfig.baseUrl}).";
+            _errorMessage = errStr;
           });
         } else {
           setState(() {
-            _errorMessage = "Authentication failed. Invalid username or password.";
+            _errorMessage = "Authentication failed. Verify your Main Web enrolled Email ID.";
           });
         }
       }
@@ -604,30 +645,89 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                               const SizedBox(height: 16),
                             ],
 
-                            // Username / Officer ID
+                            // Enrolled Unique Email ID
                             TextFormField(
                               controller: _usernameController,
                               style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
                               keyboardType: TextInputType.emailAddress,
+                              onChanged: (_) {
+                                if (_verifiedEnrolledUser != null) {
+                                  setState(() => _verifiedEnrolledUser = null);
+                                }
+                              },
                               decoration: InputDecoration(
-                                labelText: "Officer ID / Official Email",
+                                labelText: "Enrolled Unique Email ID",
                                 labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
-                                hintText: "e.g. officer@field.gov.in",
+                                hintText: "e.g. your.email@gmail.com",
                                 hintStyle: const TextStyle(color: Color(0xFF64748B)),
                                 fillColor: const Color(0xFF071324),
                                 filled: true,
-                                prefixIcon: const Icon(Icons.badge_outlined, color: Color(0xFF38BDF8)),
+                                prefixIcon: const Icon(Icons.alternate_email_rounded, color: Color(0xFF38BDF8)),
+                                suffixIcon: _isCheckingEmail
+                                    ? const Padding(
+                                        padding: EdgeInsets.all(12),
+                                        child: SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.tricolorSaffron),
+                                        ),
+                                      )
+                                    : IconButton(
+                                        icon: Icon(
+                                          _verifiedEnrolledUser != null
+                                              ? Icons.verified_rounded
+                                              : Icons.person_search_rounded,
+                                          color: _verifiedEnrolledUser != null
+                                              ? AppColors.statusGreen
+                                              : AppColors.tricolorSaffron,
+                                        ),
+                                        tooltip: "Verify Enrolled Main Web Email",
+                                        onPressed: _verifyEnrolledEmail,
+                                      ),
                                 enabledBorder: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(12),
-                                  borderSide: const BorderSide(color: Color(0xFF1E3A5F), width: 1.2),
+                                  borderSide: BorderSide(
+                                    color: _verifiedEnrolledUser != null
+                                        ? AppColors.statusGreen
+                                        : const Color(0xFF1E3A5F),
+                                    width: 1.2,
+                                  ),
                                 ),
                                 focusedBorder: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(12),
                                   borderSide: const BorderSide(color: AppColors.tricolorSaffron, width: 1.8),
                                 ),
                               ),
-                              validator: (val) => val == null || val.isEmpty ? "Please enter Officer ID" : null,
+                              validator: (val) =>
+                                  val == null || val.trim().isEmpty ? "Please enter your enrolled unique Email ID" : null,
                             ),
+                            if (_verifiedEnrolledUser != null) ...[
+                              const SizedBox(height: 10),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                decoration: BoxDecoration(
+                                  color: const Color(0x2210B981),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: const Color(0xFF10B981)),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.verified_user_rounded, color: Color(0xFF34D399), size: 18),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        "Matched Main Web Profile: ${_verifiedEnrolledUser!.fullName} (${_verifiedEnrolledUser!.officerId}) • ${_verifiedEnrolledUser!.email}",
+                                        style: const TextStyle(
+                                          color: Color(0xFF6EE7B7),
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 14),
 
                             // Password

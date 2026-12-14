@@ -109,6 +109,9 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
         userId: uId,
         officerId: user.officerId,
         fullName: user.fullName,
+        email: user.email,
+        department: user.department,
+        role: user.role,
       );
       _wsService.eventStream?.listen((event) {
         final type = (event['type'] ?? event['event'] ?? '').toString().toUpperCase();
@@ -224,6 +227,9 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
         userId: userId,
         officerId: user?.officerId ?? userId,
         fullName: user?.fullName,
+        email: user?.email,
+        department: user?.department,
+        role: user?.role,
       );
     } catch (_) {}
 
