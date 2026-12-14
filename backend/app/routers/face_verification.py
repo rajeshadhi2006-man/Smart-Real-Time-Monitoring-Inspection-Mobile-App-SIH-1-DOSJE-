@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from ..core.config import settings
 from ..core.security import decode_access_token
+from ..core.websocket_manager import manager
 from ..services.arcface_service import arcface_engine
 from ..services.liveness_service import liveness_checker
 from ..services.supabase_service import supabase_db
@@ -147,7 +148,7 @@ def get_face_enrollment_status(user_id: str):
 
 
 @router.post("/enroll")
-def enroll_face(req: FaceEnrollmentRequest, authorization: Optional[str] = Header(None)):
+async def enroll_face(req: FaceEnrollmentRequest, authorization: Optional[str] = Header(None)):
     """
     Enrolls a face by:
     1. Decoding the real image (no synthetic fallback)
@@ -238,7 +239,7 @@ def enroll_face(req: FaceEnrollmentRequest, authorization: Optional[str] = Heade
             detail="Failed to persist face embedding to database. Please try again."
         )
 
-    # 7. Log enrollment event
+    # 7. Log enrollment event & notify Inspector App to verify him
     supabase_db.record_verification_log(
         user_id=active_user_id,
         officer_id=req.officer_id,
@@ -246,6 +247,31 @@ def enroll_face(req: FaceEnrollmentRequest, authorization: Optional[str] = Heade
         confidence_score=quality_score,
         details=f"ArcFace 512-D face embedding enrolled. Quality: {quality_score:.3f}",
     )
+
+    display_name = req.full_name or active_user_id
+    alert_payload = {
+        "user_id": active_user_id,
+        "user_name": display_name,
+        "officer_id": req.officer_id or active_user_id,
+        "severity": "HIGH",
+        "alert_type": "FACE_ENROLLED_VERIFY",
+        "title": "Face Enrolled — Verify Officer",
+        "description": f"{display_name} ({req.officer_id or active_user_id}) enrolled face biometric. Please verify him in the Inspector App.",
+        "status": "ACTIVE",
+    }
+    if supabase_db.client:
+        try:
+            supabase_db.client.table("alerts").insert(alert_payload).execute()
+        except Exception:
+            pass
+    try:
+        await manager.broadcast({
+            "type": "ALERT_NEW",
+            "event": "ALERT_NEW",
+            "data": alert_payload,
+        })
+    except Exception:
+        pass
 
     logger.info(f"[ENROLL] SUCCESS for user={active_user_id}, quality={quality_score:.3f}")
     return {

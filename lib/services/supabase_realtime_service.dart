@@ -634,4 +634,33 @@ class SupabaseRealtimeService {
       });
     } catch (_) {}
   }
+
+  /// Inserts an alert directly into shared Supabase `alerts` when an officer's face is enrolled,
+  /// notifying the Inspector App to verify him.
+  Future<void> notifyInspectorFaceEnrolled({
+    required String userId,
+    required String officerId,
+    String? fullName,
+    String? email,
+  }) async {
+    final sb = client;
+    if (sb == null) return;
+    final displayName = (fullName != null && fullName.trim().isNotEmpty) ? fullName.trim() : userId;
+    final mailText = (email != null && email.trim().isNotEmpty) ? ' • $email' : '';
+
+    try {
+      await sb.from('alerts').insert({
+        'user_id': userId,
+        'user_name': displayName,
+        'officer_id': officerId,
+        'severity': 'HIGH',
+        'alert_type': 'FACE_ENROLLED_VERIFY',
+        'title': 'Face Enrolled — Verify Officer',
+        'description': '$displayName ($officerId$mailText) has an enrolled face template and is ready for Inspector verification.',
+        'status': 'ACTIVE',
+      });
+    } catch (e) {
+      debugPrint('[Supabase] notifyInspectorFaceEnrolled alert note: $e');
+    }
+  }
 }

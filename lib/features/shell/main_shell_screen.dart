@@ -8,6 +8,7 @@ import '../../services/websocket_service.dart';
 import '../../services/api_service.dart';
 import '../../services/location_service.dart';
 import '../../services/supabase_realtime_service.dart';
+import '../face_verification/services/face_verification_service.dart';
 import '../home/home_dashboard_screen.dart';
 import '../assignments/assignments_screen.dart';
 import '../map/live_map_screen.dart';
@@ -97,6 +98,22 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
 
     // Initial alerts refresh
     ref.read(alertsProvider.notifier).refresh(userId: uId);
+
+    // If officer's face is already enrolled, notify Inspector App to verify him
+    if (user != null && uId != null) {
+      FaceVerificationService()
+          .checkEnrollmentStatus(uId, user.officerId)
+          .then((status) {
+        if (status.isEnrolled) {
+          FaceVerificationService().notifyInspectorToVerify(
+            userId: uId,
+            officerId: user.officerId,
+            fullName: user.fullName,
+            email: user.email,
+          );
+        }
+      }).catchError((_) {});
+    }
   }
 
   void _initWebSocket() {

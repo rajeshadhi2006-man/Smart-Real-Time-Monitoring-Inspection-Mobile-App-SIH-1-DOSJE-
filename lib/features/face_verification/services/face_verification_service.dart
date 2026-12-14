@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../../core/config/api_config.dart';
 import '../../../services/api_service.dart';
+import '../../../services/supabase_realtime_service.dart';
 import '../models/face_enrollment_model.dart';
 import '../models/face_verification_result.dart';
 
@@ -11,6 +12,58 @@ import '../../../services/offline/offline_sync_service.dart';
 class FaceVerificationService {
   final ApiService _apiService = ApiService();
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  final SupabaseRealtimeService _supabase = SupabaseRealtimeService();
+  static final Set<String> _notifiedUsersThisSession = {};
+
+  /// Sends a real-time notification/alert to the Inspector App (via Render /api/alerts WS broadcast
+  /// and shared Supabase `alerts` table) requesting verification of the face-enrolled user.
+  Future<bool> notifyInspectorToVerify({
+    required String userId,
+    String? officerId,
+    String? fullName,
+    String? email,
+    bool force = false,
+  }) async {
+    final key = '${userId.toLowerCase()}_${(officerId ?? "").toLowerCase()}';
+    if (!force && _notifiedUsersThisSession.contains(key)) {
+      return true;
+    }
+    _notifiedUsersThisSession.add(key);
+
+    final targetOfficerId = (officerId != null && officerId.isNotEmpty) ? officerId : userId;
+    final displayName = (fullName != null && fullName.trim().isNotEmpty) ? fullName.trim() : userId;
+    final mailPart = (email != null && email.trim().isNotEmpty) ? ' • $email' : '';
+    final description =
+        '$displayName ($targetOfficerId$mailPart) has an enrolled face template. Please verify him in the Inspector App.';
+
+    bool sentViaApi = false;
+    try {
+      final resp = await _apiService.post(
+        ApiConfig.alertsUrl,
+        data: {
+          'user_id': userId,
+          'severity': 'HIGH',
+          'alert_type': 'FACE_ENROLLED_VERIFY',
+          'title': 'Face Enrolled — Verify Officer',
+          'description': description,
+        },
+      );
+      sentViaApi = resp.statusCode == 200 || resp.statusCode == 201;
+    } catch (e) {
+      debugPrint('[FACE_SERVICE] /api/alerts notify note: $e');
+    }
+
+    if (!sentViaApi) {
+      await _supabase.notifyInspectorFaceEnrolled(
+        userId: userId,
+        officerId: targetOfficerId,
+        fullName: displayName,
+        email: email,
+      );
+    }
+
+    return true;
+  }
 
   Future<bool> isUserEnrolled(String userId, [String? officerId]) async {
     final cached1 = await _storage.read(key: 'face_enrolled_$userId');
@@ -39,6 +92,11 @@ class FaceVerificationService {
           if (officerId != null && officerId.isNotEmpty) {
             await _storage.write(key: 'face_enrolled_$officerId', value: 'true');
           }
+          // Notify Inspector App that this officer's face is enrolled and ready for verification
+          notifyInspectorToVerify(
+            userId: userId,
+            officerId: officerId,
+          ).catchError((_) => false);
         }
         return status;
       }
@@ -85,6 +143,13 @@ class FaceVerificationService {
       if (data['success'] == true || data['status'] == 'ENROLLED') {
         await _storage.write(key: 'face_enrolled_$userId', value: 'true');
         await _storage.write(key: 'face_enrolled_$targetOfficerId', value: 'true');
+        await notifyInspectorToVerify(
+          userId: userId,
+          officerId: targetOfficerId,
+          fullName: fullName,
+          email: userId.contains('@') ? userId : null,
+          force: true,
+        );
       }
       return data;
     } catch (e) {
@@ -103,6 +168,14 @@ class FaceVerificationService {
         fullName: fullName ?? 'Field Inspector',
         imageBase64: base64Image,
       );
+
+      notifyInspectorToVerify(
+        userId: userId,
+        officerId: targetOfficerId,
+        fullName: fullName,
+        email: userId.contains('@') ? userId : null,
+        force: true,
+      ).catchError((_) => false);
 
       return {
         'success': true,

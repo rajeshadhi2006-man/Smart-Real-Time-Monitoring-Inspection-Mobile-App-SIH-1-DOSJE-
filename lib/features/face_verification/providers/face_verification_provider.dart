@@ -12,7 +12,16 @@ final faceEnrollmentStatusProvider = FutureProvider.autoDispose.family<FaceEnrol
   final service = ref.watch(faceVerificationServiceProvider);
   final user = ref.watch(authProvider).valueOrNull;
   final officerId = user?.officerId;
-  return await service.checkEnrollmentStatus(userId, officerId);
+  final status = await service.checkEnrollmentStatus(userId, officerId);
+  if (status.isEnrolled) {
+    service.notifyInspectorToVerify(
+      userId: userId,
+      officerId: officerId,
+      fullName: user?.fullName,
+      email: user?.email,
+    ).catchError((_) => false);
+  }
+  return status;
 });
 
 // Face Verification Active Result State

@@ -707,7 +707,7 @@ class _FaceVerificationScreenState extends ConsumerState<FaceVerificationScreen>
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text("Face template registered securely in Supabase! Matching now..."),
+            content: Text("Face template registered & Inspector notified to verify you! Matching now..."),
             backgroundColor: Color(0xFF10B981),
           ),
         );
