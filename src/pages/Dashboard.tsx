@@ -177,7 +177,7 @@ export const Dashboard: React.FC = () => {
             gpsErrorMessage={gpsErrorMessage}
           />
 
-          {/* Leaflet + OpenStreetMap Canvas */}
+          {/* Google Maps Interactive Canvas */}
           <LiveMap
             users={usersList}
             animatedCoords={animatedCoords}

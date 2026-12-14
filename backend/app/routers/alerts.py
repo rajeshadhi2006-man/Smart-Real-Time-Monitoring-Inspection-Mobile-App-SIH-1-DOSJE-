@@ -6,6 +6,7 @@ from ..models.schemas import AlertCreateRequest, AlertResolveRequest
 from ..database import query_all, query_one, execute_commit
 from ..websocket.connection_manager import manager
 from ..services.supabase_service import execute_supabase_upsert
+from ..services.email_service import trigger_geofence_breach_email
 
 router = APIRouter(prefix="/api/alerts", tags=["Incident & Alert Management"])
 
@@ -53,7 +54,27 @@ async def create_alert(req: AlertCreateRequest):
         "data": dict(alert_obj)
     })
 
+    if req.alert_type.upper() == "GEOFENCE_BREACH":
+        try:
+            # Query last location or default
+            loc = query_one("SELECT latitude, longitude FROM locations WHERE user_id = ?", (req.user_id,))
+            lat = float(loc["latitude"]) if loc else 11.016844
+            lng = float(loc["longitude"]) if loc else 76.955832
+            await trigger_geofence_breach_email(
+                person_name=f"Officer {req.user_id}",
+                person_id=req.user_id,
+                department="Command Unit",
+                geofence_name="Monitored Zone",
+                distance_meters=50.0,
+                latitude=lat,
+                longitude=lng,
+                timestamp_str=now_str
+            )
+        except Exception as err:
+            print(f"[SMTP DISPATCH WARNING] {err}")
+
     return {"success": True, "alert": dict(alert_obj)}
+
 
 @router.put("/{alert_id}/resolve")
 async def resolve_alert(alert_id: str, req: Optional[AlertResolveRequest] = None):

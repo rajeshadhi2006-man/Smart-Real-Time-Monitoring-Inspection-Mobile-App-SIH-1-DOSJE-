@@ -367,7 +367,7 @@ export const Attendance: React.FC = () => {
     };
   }, []);
 
-  // Handler when user clicks anywhere on Leaflet Map
+  // Handler when user clicks anywhere on Google Map
   const handleMapClick = (coords: { lat: number; lng: number }) => {
     setModalInitialCoords(coords);
     setIsEnrollModalOpen(true);
@@ -911,7 +911,7 @@ export const Attendance: React.FC = () => {
             </div>
           )}
 
-          {/* Main 2-Column Split: Table on Left / Interactive Leaflet Map on Right */}
+          {/* Main 2-Column Split: Table on Left / Interactive Google Map on Right */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Live Attendance Table */}
             <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-2xl p-4 shadow-xl flex flex-col space-y-3">
@@ -1089,7 +1089,7 @@ export const Attendance: React.FC = () => {
               )}
             </div>
 
-            {/* Leaflet Geofence Radar Map */}
+            {/* Google Maps Geofence Radar Map */}
             <div className="lg:col-span-5 h-[520px] lg:h-auto">
               <AttendanceMap
                 records={records}

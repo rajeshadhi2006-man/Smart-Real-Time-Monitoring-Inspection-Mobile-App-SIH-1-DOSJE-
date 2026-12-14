@@ -1,12 +1,24 @@
 // ========================================================================
-// ATTENDANCE GEOFENCE LEAFLET MAP WITH INTERACTIVE DRAWING & NATIVE GPS
+// ATTENDANCE GEOFENCE GOOGLE MAPS WITH INTERACTIVE DRAWING & NATIVE GPS
 // ========================================================================
-import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { MapContainer, TileLayer, Circle, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
-import 'leaflet/dist/leaflet.css';
-import L from 'leaflet';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import {
+  GoogleMap,
+  useJsApiLoader,
+  CircleF,
+  MarkerF,
+  InfoWindowF,
+} from '@react-google-maps/api';
 import { LiveAttendanceRecord } from '../types/location';
-import { Crosshair, Navigation, MapPin, Move, Maximize2, Check, X, Sliders } from 'lucide-react';
+import { Crosshair, Move, Loader2, AlertCircle } from 'lucide-react';
+import {
+  GOOGLE_MAPS_API_KEY,
+  MAPS_LIBRARIES,
+  DARK_MAP_STYLE,
+  createSvgMarkerIcon,
+  getStandardMapOptions,
+} from '../config/maps';
+import { GoogleMobileControls, GoogleMobileSearchPill } from './map/GoogleMobileMapOverlay';
 
 export interface DrawingGeofenceState {
   centerLat: number;
@@ -26,95 +38,66 @@ interface AttendanceMapProps {
   onDrawingChange?: (geo: DrawingGeofenceState) => void;
 }
 
-// Controller to pan smoothly to selected coordinates
-const MapPanController: React.FC<{ targetCoords: [number, number] | null }> = ({ targetCoords }) => {
-  const map = useMap();
-  useEffect(() => {
-    if (targetCoords && !isNaN(targetCoords[0]) && !isNaN(targetCoords[1])) {
-      map.panTo(targetCoords, { animate: true, duration: 1.0 });
-    }
-  }, [targetCoords, map]);
-  return null;
-};
+// Attendance user marker SVG icon
+function createAttendanceUserIcon(
+  user: LiveAttendanceRecord,
+  isSelected: boolean
+): google.maps.Icon {
+  const isPresent = user.status === 'PRESENT';
+  const isUncertain = user.gps_status === 'GPS UNCERTAIN';
+  const isSignalLost = user.gps_status === 'LOCATION SIGNAL LOST';
 
-// Map click listener
-const MapEventsHandler: React.FC<{
-  isDrawingMode?: boolean;
-  onMapClick?: (coords: { lat: number; lng: number }) => void;
-  onDrawingClick?: (coords: { lat: number; lng: number }) => void;
-}> = ({ isDrawingMode, onMapClick, onDrawingClick }) => {
-  useMapEvents({
-    click(e) {
-      if (isDrawingMode && onDrawingClick) {
-        onDrawingClick({ lat: e.latlng.lat, lng: e.latlng.lng });
-      } else if (onMapClick) {
-        onMapClick({ lat: e.latlng.lat, lng: e.latlng.lng });
-      }
-    },
+  let bgColor = '#10b981';
+  let badgeText = isPresent ? '✓' : user.status === 'LEAVE' ? '➔' : '●';
+
+  if (isUncertain) {
+    bgColor = '#9333ea';
+  } else if (isSignalLost || user.status === 'OUTSIDE') {
+    bgColor = '#64748b';
+  } else if (user.status === 'LEAVE') {
+    bgColor = '#f59e0b';
+  }
+
+  const size = isSelected ? 40 : 32;
+  const radius = size / 2;
+
+  const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+      <circle cx="${radius}" cy="${radius}" r="${radius - 2}" fill="${bgColor}" stroke="#ffffff" stroke-width="2"/>
+      <text x="${radius}" y="${radius + 4}" fill="#ffffff" font-family="system-ui, sans-serif" font-size="${isSelected ? 14 : 11}" font-weight="900" text-anchor="middle">${badgeText}</text>
+    </svg>
+  `;
+
+  return createSvgMarkerIcon({
+    svg,
+    width: size,
+    height: size,
+    anchorX: radius,
+    anchorY: radius,
   });
-  return null;
-};
-
-// Helper: compute edge handle coordinates given center and radius (meters)
-function getEdgeCoords(lat: number, lng: number, radiusMeters: number): [number, number] {
-  const deltaLng = radiusMeters / (111320 * Math.cos((lat * Math.PI) / 180));
-  return [lat, lng + deltaLng];
 }
 
-// Helper: calculate distance in meters between two lat/lng points
-function calculateDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371000;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c);
+// Live device GPS icon
+function getDeviceGpsIcon(): google.maps.Icon {
+  const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+      <circle cx="18" cy="18" r="14" fill="#06b6d4" stroke="#ffffff" stroke-width="2.5"/>
+      <text x="18" y="22" fill="#ffffff" font-family="system-ui, sans-serif" font-size="10" font-weight="900" text-anchor="middle">GPS</text>
+    </svg>
+  `;
+  return createSvgMarkerIcon({ svg, width: 36, height: 36, anchorX: 18, anchorY: 18 });
 }
 
-// Center drag anchor icon
-const centerAnchorIcon = L.divIcon({
-  html: `
-    <div class="relative flex items-center justify-center cursor-move">
-      <span class="absolute -inset-2 rounded-full bg-blue-500/40 animate-ping"></span>
-      <div class="w-9 h-9 rounded-full bg-blue-600 border-2 border-white text-white flex items-center justify-center shadow-2xl relative z-10 font-bold text-xs">
-        <svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-          <circle cx="12" cy="12" r="3"/>
-          <path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
-        </svg>
-      </div>
-      <div class="absolute -bottom-6 bg-blue-950 text-blue-300 font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border border-blue-500/40 shadow whitespace-nowrap">
-        CENTER (DRAG)
-      </div>
-    </div>
-  `,
-  className: 'custom-drag-center',
-  iconSize: [36, 36],
-  iconAnchor: [18, 18],
-});
-
-// Perimeter radius resize handle icon
-const radiusHandleIcon = (radiusM: number) =>
-  L.divIcon({
-    html: `
-      <div class="relative flex items-center justify-center cursor-ew-resize">
-        <span class="absolute -inset-1 rounded-full bg-amber-400/40 animate-pulse"></span>
-        <div class="w-7 h-7 rounded-full bg-amber-500 border-2 border-white text-slate-950 flex items-center justify-center shadow-2xl relative z-10 font-bold text-[10px]">
-          ↔
-        </div>
-        <div class="absolute -bottom-6 bg-slate-900 text-amber-300 font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border border-amber-500/40 shadow whitespace-nowrap">
-          ${radiusM}m (DRAG TO RESIZE)
-        </div>
-      </div>
-    `,
-    className: 'custom-drag-edge',
-    iconSize: [28, 28],
-    iconAnchor: [14, 14],
-  });
+// Drawing Center Anchor Icon
+function getDrawingCenterIcon(): google.maps.Icon {
+  const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="16" fill="#2563eb" stroke="#ffffff" stroke-width="3"/>
+      <circle cx="20" cy="20" r="5" fill="#ffffff"/>
+    </svg>
+  `;
+  return createSvgMarkerIcon({ svg, width: 40, height: 40, anchorX: 20, anchorY: 20 });
+}
 
 export const AttendanceMap: React.FC<AttendanceMapProps> = ({
   records,
@@ -126,15 +109,34 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
   drawingGeofence = null,
   onDrawingChange,
 }) => {
-  const [mapMode, setMapMode] = useState<'OSM' | 'DARK' | 'SATELLITE'>('OSM');
-  const [currentGpsCenter, setCurrentGpsCenter] = useState<[number, number] | null>(null);
+  const { isLoaded, loadError } = useJsApiLoader({
+    id: 'google-map-script',
+    googleMapsApiKey: GOOGLE_MAPS_API_KEY,
+    libraries: MAPS_LIBRARIES,
+  });
 
-  // Attempt to acquire real device GPS fix on initial load
+  const [mapMode, setMapMode] = useState<'DARK' | 'ROADMAP' | 'SATELLITE' | 'TERRAIN'>('ROADMAP');
+  const [currentGpsCenter, setCurrentGpsCenter] = useState<{ lat: number; lng: number } | null>(null);
+  const [isLocating, setIsLocating] = useState(false);
+  const [activeUserPopupId, setActiveUserPopupId] = useState<string | null>(null);
+  const [showDevicePopup, setShowDevicePopup] = useState(false);
+
+  const mapRef = useRef<google.maps.Map | null>(null);
+
+  const onLoad = useCallback((map: google.maps.Map) => {
+    mapRef.current = map;
+  }, []);
+
+  const onUnmount = useCallback(() => {
+    mapRef.current = null;
+  }, []);
+
+  // Request browser GPS position
   useEffect(() => {
     if ('geolocation' in navigator) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          setCurrentGpsCenter([pos.coords.latitude, pos.coords.longitude]);
+          setCurrentGpsCenter({ lat: pos.coords.latitude, lng: pos.coords.longitude });
         },
         () => {},
         { enableHighAccuracy: true, timeout: 6000 }
@@ -142,107 +144,114 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
     }
   }, []);
 
-  const tileLayers = {
-    OSM: {
-      url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-      attribution: '&copy; OpenStreetMap contributors',
-      subdomains: 'abc',
-      maxZoom: 19,
-      className: '',
-    },
-    DARK: {
-      url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-      attribution: '&copy; CartoDB &copy; OpenStreetMap',
-      subdomains: 'abcd',
-      maxZoom: 20,
-      className: '',
-    },
-    SATELLITE: {
-      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-      attribution: 'Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye',
-      subdomains: 'abc',
-      maxZoom: 19,
-      className: '',
-    },
-  };
-
-  const activeTile = tileLayers[mapMode];
-
-  // Selected user coordinates for centering
+  // Center coordinate determination
   const selectedRecord = records.find((r) => r.user_id === selectedUserId);
-  const targetCoords: [number, number] | null = selectedRecord
-    ? [selectedRecord.latitude || selectedRecord.geofence_center_lat, selectedRecord.longitude || selectedRecord.geofence_center_lng]
-    : liveDeviceCoords
-    ? [liveDeviceCoords.lat, liveDeviceCoords.lng]
-    : currentGpsCenter;
+  const targetCoords = useMemo<{ lat: number; lng: number } | null>(() => {
+    if (selectedRecord && selectedRecord.latitude && selectedRecord.longitude) {
+      return { lat: selectedRecord.latitude, lng: selectedRecord.longitude };
+    }
+    if (liveDeviceCoords) {
+      return { lat: liveDeviceCoords.lat, lng: liveDeviceCoords.lng };
+    }
+    return currentGpsCenter;
+  }, [selectedRecord, liveDeviceCoords, currentGpsCenter]);
 
-  const initialCenter: [number, number] =
-    targetCoords ||
-    (records.length > 0 && [records[0].geofence_center_lat, records[0].geofence_center_lng]) ||
-    currentGpsCenter ||
-    [11.0969, 77.0211];
+  // Center on target coords if selected
+  useEffect(() => {
+    if (targetCoords && mapRef.current) {
+      mapRef.current.panTo(targetCoords);
+    }
+  }, [targetCoords]);
 
-  // Unique geofences from enrolled records
-  const uniqueGeofences = Array.from(
-    new Map(
-      records.map((r) => [
-        `${r.geofence_center_lat}_${r.geofence_center_lng}_${r.geofence_radius}`,
-        {
-          lat: r.geofence_center_lat,
-          lng: r.geofence_center_lng,
-          radius: r.geofence_radius,
-          name: r.authorized_location,
-        },
-      ])
-    ).values()
-  );
+  const initialCenter = useMemo<{ lat: number; lng: number }>(() => {
+    if (targetCoords) return targetCoords;
+    if (records.length > 0 && records[0].geofence_center_lat && records[0].geofence_center_lng) {
+      return { lat: records[0].geofence_center_lat, lng: records[0].geofence_center_lng };
+    }
+    if (currentGpsCenter) return currentGpsCenter;
+    return { lat: 11.0969, lng: 77.0211 };
+  }, [targetCoords, records, currentGpsCenter]);
 
-  // Handle click while in Drawing Mode to place or move the drawn geofence
-  const handleDrawingClick = (coords: { lat: number; lng: number }) => {
-    if (!onDrawingChange) return;
-    const currentRadius = drawingGeofence?.radius || 150;
-    onDrawingChange({
-      centerLat: coords.lat,
-      centerLng: coords.lng,
-      radius: currentRadius,
-    });
-  };
-
-  // Center drag handler
-  const handleCenterDrag = (e: any) => {
-    if (!onDrawingChange || !drawingGeofence) return;
-    const newPos = e.target.getLatLng();
-    onDrawingChange({
-      ...drawingGeofence,
-      centerLat: newPos.lat,
-      centerLng: newPos.lng,
-    });
-  };
-
-  // Radius edge handle drag handler
-  const handleEdgeDrag = (e: any) => {
-    if (!onDrawingChange || !drawingGeofence) return;
-    const newEdgePos = e.target.getLatLng();
-    const newRadius = Math.max(
-      30,
-      calculateDistanceMeters(
-        drawingGeofence.centerLat,
-        drawingGeofence.centerLng,
-        newEdgePos.lat,
-        newEdgePos.lng
-      )
+  // Unique confirmed geofences
+  const uniqueGeofences = useMemo(() => {
+    return Array.from(
+      new Map(
+        records.map((r) => [
+          `${r.geofence_center_lat}_${r.geofence_center_lng}_${r.geofence_radius}`,
+          {
+            lat: r.geofence_center_lat,
+            lng: r.geofence_center_lng,
+            radius: r.geofence_radius,
+            name: r.authorized_location,
+          },
+        ])
+      ).values()
     );
-    onDrawingChange({
-      ...drawingGeofence,
-      radius: newRadius,
-    });
+  }, [records]);
+
+  // Handle click on map
+  const handleMapClick = (e: google.maps.MapMouseEvent) => {
+    if (!e.latLng) return;
+    const lat = e.latLng.lat();
+    const lng = e.latLng.lng();
+
+    if (isDrawingMode && onDrawingChange) {
+      const currentRadius = drawingGeofence?.radius || 150;
+      onDrawingChange({
+        centerLat: lat,
+        centerLng: lng,
+        radius: currentRadius,
+      });
+    } else if (onMapClick) {
+      onMapClick({ lat, lng });
+    }
   };
 
-  // Compute live edge coordinate for the radius handle
-  const edgeCoords = useMemo<[number, number] | null>(() => {
-    if (!drawingGeofence) return null;
-    return getEdgeCoords(drawingGeofence.centerLat, drawingGeofence.centerLng, drawingGeofence.radius);
-  }, [drawingGeofence]);
+  // Standardized map options: fixes tile seams and box-by-box zoom loading artifacts
+  const mapOptions = useMemo<google.maps.MapOptions>(() => getStandardMapOptions(mapMode), [mapMode]);
+
+  const locateMe = useCallback(() => {
+    if ('geolocation' in navigator) {
+      setIsLocating(true);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setIsLocating(false);
+          const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          setCurrentGpsCenter(coords);
+          mapRef.current?.panTo(coords);
+          mapRef.current?.setZoom(16);
+        },
+        () => {
+          setIsLocating(false);
+        },
+        { enableHighAccuracy: true }
+      );
+    }
+  }, []);
+
+  const deviceGpsIcon = useMemo(() => (isLoaded ? getDeviceGpsIcon() : undefined), [isLoaded]);
+  const drawingCenterIcon = useMemo(() => (isLoaded ? getDrawingCenterIcon() : undefined), [isLoaded]);
+
+  if (loadError) {
+    return (
+      <div className="w-full h-full min-h-[440px] bg-slate-950 border border-red-800/40 rounded-2xl flex flex-col items-center justify-center p-6 text-center">
+        <AlertCircle className="w-10 h-10 text-red-400 mb-3 animate-pulse" />
+        <h3 className="text-sm font-bold text-white mb-1">Failed to load Google Maps</h3>
+        <p className="text-xs text-slate-400 max-w-sm">
+          Please check your connection or Google Maps API key.
+        </p>
+      </div>
+    );
+  }
+
+  if (!isLoaded) {
+    return (
+      <div className="w-full h-full min-h-[440px] bg-slate-950 border border-slate-800 rounded-2xl flex flex-col items-center justify-center p-6 text-center">
+        <Loader2 className="w-8 h-8 text-blue-500 animate-spin mb-3" />
+        <span className="text-xs font-semibold text-slate-300">Loading Attendance Google Maps...</span>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -252,58 +261,49 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
           : 'border-slate-800'
       }`}
     >
-      {/* Top Map Mode Selector */}
-      <div className="absolute top-3 right-3 z-[1000] flex items-center bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-xl p-1 shadow-xl text-[11px] font-semibold text-slate-300">
-        <button
-          onClick={() => setMapMode('OSM')}
-          className={`px-2.5 py-1 rounded-lg transition ${
-            mapMode === 'OSM' ? 'bg-blue-600 text-white font-bold shadow' : 'hover:text-white'
-          }`}
-        >
-          OSM Standard
-        </button>
-        <button
-          onClick={() => setMapMode('DARK')}
-          className={`px-2.5 py-1 rounded-lg transition ${
-            mapMode === 'DARK' ? 'bg-blue-600 text-white font-bold shadow' : 'hover:text-white'
-          }`}
-        >
-          Tactical Dark
-        </button>
-        <button
-          onClick={() => setMapMode('SATELLITE')}
-          className={`px-2.5 py-1 rounded-lg transition ${
-            mapMode === 'SATELLITE' ? 'bg-blue-600 text-white font-bold shadow' : 'hover:text-white'
-          }`}
-        >
-          Satellite
-        </button>
-      </div>
-
-      {/* Top Left: Locate Me Button */}
-      <div className="absolute top-3 left-3 z-[1000] flex items-center gap-2">
-        <button
-          onClick={() => {
-            if ('geolocation' in navigator) {
-              navigator.geolocation.getCurrentPosition(
-                (pos) => {
-                  setCurrentGpsCenter([pos.coords.latitude, pos.coords.longitude]);
+      {/* Floating Google Maps Mobile Search Pill */}
+      <GoogleMobileSearchPill
+        placeholder="Search Google Maps location..."
+        onSelectPlace={(lat, lng) => {
+          mapRef.current?.panTo({ lat, lng });
+          mapRef.current?.setZoom(16);
+        }}
+        quickChips={[
+          ...(currentGpsCenter || liveDeviceCoords
+            ? [{ label: 'My Location', icon: '📍', onClick: () => locateMe() }]
+            : []),
+          ...(drawingGeofence
+            ? [
+                {
+                  label: `Boundary ${drawingGeofence.radius}m`,
+                  icon: '🛡️',
+                  onClick: () => {
+                    mapRef.current?.panTo({
+                      lat: drawingGeofence.centerLat,
+                      lng: drawingGeofence.centerLng,
+                    });
+                    mapRef.current?.setZoom(16);
+                  },
                 },
-                (err) => alert(`GPS: ${err.message}`),
-                { enableHighAccuracy: true }
-              );
-            }
-          }}
-          className="bg-slate-900/90 hover:bg-slate-800 backdrop-blur-md border border-slate-700/80 rounded-xl px-3 py-1.5 text-xs text-cyan-400 font-bold shadow-xl flex items-center gap-1.5 transition"
-        >
-          <Crosshair className="w-3.5 h-3.5" />
-          <span>Locate My Real GPS</span>
-        </button>
-      </div>
+              ]
+            : []),
+        ]}
+      />
+
+      {/* Floating Google Maps Mobile Controls (Layers, Compass, Locate Me, Zoom) */}
+      <GoogleMobileControls
+        mapRef={mapRef}
+        mapMode={mapMode}
+        onMapModeChange={(m) => setMapMode(m as any)}
+        onLocateMe={locateMe}
+        isLocating={isLocating}
+        hasLocation={!!(currentGpsCenter || liveDeviceCoords)}
+        className="top-4 right-4"
+      />
 
       {/* DRAWING MODE ACTIVE BANNER HUD */}
       {isDrawingMode && (
-        <div className="absolute top-14 left-3 right-3 z-[1000] bg-blue-950/95 backdrop-blur-md border border-blue-500/60 p-3 rounded-xl shadow-2xl flex flex-wrap items-center justify-between gap-3 animate-in fade-in slide-in-from-top duration-300">
+        <div className="absolute top-14 left-3 right-3 z-[10] bg-blue-950/95 backdrop-blur-md border border-blue-500/60 p-3 rounded-xl shadow-2xl flex flex-wrap items-center justify-between gap-3 animate-in fade-in slide-in-from-top duration-300">
           <div className="flex items-center space-x-2.5 text-xs text-blue-100">
             <span className="p-1.5 bg-blue-500 text-white rounded-lg animate-pulse">
               <Move className="w-4 h-4" />
@@ -312,16 +312,23 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
               <div className="font-black text-white text-xs flex items-center gap-2">
                 <span>INTERACTIVE GEOFENCE DRAW MODE</span>
                 <span className="bg-blue-500/30 text-blue-300 text-[10px] px-2 py-0.2 rounded-full border border-blue-400/40">
-                  Step 1: Click map to place center • Step 2: Drag radius handle
+                  Click to drop center • Drag to reposition • Adjust slider
                 </span>
               </div>
               <p className="text-[11px] text-blue-200/80">
                 {drawingGeofence ? (
                   <>
-                    Center: <span className="font-mono text-white font-bold">{drawingGeofence.centerLat.toFixed(5)}, {drawingGeofence.centerLng.toFixed(5)}</span> • Radius: <span className="font-mono text-amber-300 font-black">{drawingGeofence.radius} meters</span>
+                    Center:{' '}
+                    <span className="font-mono text-white font-bold">
+                      {drawingGeofence.centerLat.toFixed(5)}, {drawingGeofence.centerLng.toFixed(5)}
+                    </span>{' '}
+                    • Radius:{' '}
+                    <span className="font-mono text-amber-300 font-black">
+                      {drawingGeofence.radius} meters
+                    </span>
                   </>
                 ) : (
-                  'Click anywhere on the map to drop the geofence perimeter center.'
+                  'Click anywhere on the Google Map to drop the geofence perimeter center.'
                 )}
               </p>
             </div>
@@ -354,7 +361,7 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
       )}
 
       {/* Geofence Legend Pill */}
-      <div className="absolute bottom-3 left-3 z-[1000] bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-xl px-3 py-2 text-xs shadow-xl flex items-center space-x-3">
+      <div className="absolute bottom-3 left-3 z-[10] bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-xl px-3 py-2 text-xs shadow-xl flex items-center space-x-3">
         <div className="flex items-center space-x-1.5">
           <span className="w-3 h-3 rounded-full bg-emerald-500/20 border-2 border-emerald-500 inline-block"></span>
           <span className="text-slate-300 text-[11px] font-medium">Authorized Geofence</span>
@@ -369,63 +376,55 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
         </div>
       </div>
 
-      <MapContainer
+      <GoogleMap
+        mapContainerStyle={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: mapMode === 'DARK' ? '#090d16' : '#e5e3df',
+        }}
         center={initialCenter}
         zoom={16}
-        className="w-full h-full"
-        zoomControl={false}
-        attributionControl={false}
+        options={mapOptions}
+        onClick={handleMapClick}
+        onLoad={onLoad}
+        onUnmount={onUnmount}
       >
-        <TileLayer
-          key={mapMode}
-          url={activeTile.url}
-          subdomains={activeTile.subdomains}
-          className={activeTile.className}
-        />
-
-        <MapPanController targetCoords={targetCoords} />
-        <MapEventsHandler
-          isDrawingMode={isDrawingMode}
-          onMapClick={onMapClick}
-          onDrawingClick={handleDrawingClick}
-        />
-
-        {/* ================================================================ */}
-        {/* INTERACTIVE DRAWING OVERLAYS (CIRCLE + DRAGGABLE HANDLES) */}
-        {/* ================================================================ */}
+        {/* INTERACTIVE DRAWING OVERLAYS */}
         {isDrawingMode && drawingGeofence && (
           <React.Fragment>
-            {/* Drawn Geofence Circle Preview */}
-            <Circle
-              center={[drawingGeofence.centerLat, drawingGeofence.centerLng]}
+            <CircleF
+              center={{ lat: drawingGeofence.centerLat, lng: drawingGeofence.centerLng }}
               radius={drawingGeofence.radius}
-              pathOptions={{
-                color: '#2563eb',
-                weight: 3,
-                dashArray: '8, 6',
+              options={{
+                strokeColor: '#2563eb',
+                strokeOpacity: 0.9,
+                strokeWeight: 3,
                 fillColor: '#3b82f6',
                 fillOpacity: 0.22,
+                editable: true,
+                draggable: true,
+              }}
+              onCenterChanged={() => {
+                // native circle drag event
+              }}
+              onRadiusChanged={() => {
+                // native circle radius resize event
               }}
             />
 
-            {/* Draggable Center Anchor Marker */}
-            <Marker
-              position={[drawingGeofence.centerLat, drawingGeofence.centerLng]}
-              icon={centerAnchorIcon}
-              draggable={true}
-              eventHandlers={{
-                drag: handleCenterDrag,
-              }}
-            />
-
-            {/* Draggable Radius Edge Resize Handle */}
-            {edgeCoords && (
-              <Marker
-                position={edgeCoords}
-                icon={radiusHandleIcon(drawingGeofence.radius)}
+            {drawingCenterIcon && (
+              <MarkerF
+                position={{ lat: drawingGeofence.centerLat, lng: drawingGeofence.centerLng }}
+                icon={drawingCenterIcon}
                 draggable={true}
-                eventHandlers={{
-                  drag: handleEdgeDrag,
+                onDragEnd={(e) => {
+                  if (e.latLng && onDrawingChange) {
+                    onDrawingChange({
+                      ...drawingGeofence,
+                      centerLat: e.latLng.lat(),
+                      centerLng: e.latLng.lng(),
+                    });
+                  }
                 }}
               />
             )}
@@ -433,40 +432,31 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
         )}
 
         {/* Live Device Hardware Pin */}
-        {liveDeviceCoords && (
+        {liveDeviceCoords && deviceGpsIcon && (
           <React.Fragment>
-            <Circle
-              center={[liveDeviceCoords.lat, liveDeviceCoords.lng]}
+            <CircleF
+              center={{ lat: liveDeviceCoords.lat, lng: liveDeviceCoords.lng }}
               radius={Math.max(5, liveDeviceCoords.accuracy || 10)}
-              pathOptions={{
-                color: '#06b6d4',
-                weight: 1.5,
+              options={{
+                strokeColor: '#06b6d4',
+                strokeOpacity: 0.8,
+                strokeWeight: 1.5,
                 fillColor: '#06b6d4',
                 fillOpacity: 0.2,
               }}
             />
-            <Marker
-              position={[liveDeviceCoords.lat, liveDeviceCoords.lng]}
-              icon={L.divIcon({
-                html: `
-                  <div class="relative flex items-center justify-center">
-                    <span class="absolute -inset-2 rounded-full bg-cyan-400/40 animate-ping"></span>
-                    <div class="w-8 h-8 rounded-full bg-cyan-500 border-2 border-white text-white flex items-center justify-center shadow-2xl relative z-10 text-[11px] font-black">
-                      GPS
-                    </div>
-                    <div class="absolute -bottom-5 bg-slate-900 text-[9px] font-mono text-cyan-300 px-1.5 py-0.2 rounded border border-cyan-500/50 shadow whitespace-nowrap">
-                      Real Device GPS
-                    </div>
-                  </div>
-                `,
-                className: 'custom-live-device-marker',
-                iconSize: [32, 32],
-                iconAnchor: [16, 16],
-                popupAnchor: [0, -18],
-              })}
-            >
-              <Popup className="attendance-leaflet-popup">
-                <div className="p-1 min-w-[190px] text-xs text-slate-100">
+            <MarkerF
+              position={{ lat: liveDeviceCoords.lat, lng: liveDeviceCoords.lng }}
+              icon={deviceGpsIcon}
+              onClick={() => setShowDevicePopup(true)}
+            />
+            {showDevicePopup && (
+              <InfoWindowF
+                position={{ lat: liveDeviceCoords.lat, lng: liveDeviceCoords.lng }}
+                onCloseClick={() => setShowDevicePopup(false)}
+                options={{ pixelOffset: new google.maps.Size(0, -18) }}
+              >
+                <div className="p-2 min-w-[190px] text-xs text-slate-100 bg-slate-900 rounded-lg border border-slate-700 shadow-xl">
                   <div className="font-bold text-cyan-400">Native Device GPS (Active)</div>
                   <div className="text-slate-300 font-mono text-[11px] mt-1">
                     {liveDeviceCoords.lat.toFixed(6)}, {liveDeviceCoords.lng.toFixed(6)}
@@ -475,31 +465,32 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
                     Accuracy: ±{Math.round(liveDeviceCoords.accuracy)}m
                   </div>
                 </div>
-              </Popup>
-            </Marker>
+              </InfoWindowF>
+            )}
           </React.Fragment>
         )}
 
-        {/* Render Confirmed Authorized Geofence Circles */}
+        {/* Confirmed Authorized Geofence Circles */}
         {uniqueGeofences.map((g, idx) => (
           <React.Fragment key={`geo-${idx}`}>
-            <Circle
-              center={[g.lat, g.lng]}
+            <CircleF
+              center={{ lat: g.lat, lng: g.lng }}
               radius={g.radius}
-              pathOptions={{
-                color: '#10b981',
-                weight: 2,
-                dashArray: '6, 6',
+              options={{
+                strokeColor: '#10b981',
+                strokeOpacity: 0.8,
+                strokeWeight: 2,
                 fillColor: '#10b981',
                 fillOpacity: 0.12,
               }}
             />
-            <Circle
-              center={[g.lat, g.lng]}
+            <CircleF
+              center={{ lat: g.lat, lng: g.lng }}
               radius={4}
-              pathOptions={{
-                color: '#059669',
-                weight: 2,
+              options={{
+                strokeColor: '#059669',
+                strokeOpacity: 1,
+                strokeWeight: 2,
                 fillColor: '#ffffff',
                 fillOpacity: 1,
               }}
@@ -507,7 +498,7 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
           </React.Fragment>
         ))}
 
-        {/* Render Enrolled Users */}
+        {/* Enrolled Users Markers & Telemetry Popups */}
         {records.map((user) => {
           const uLat = user.latitude || user.geofence_center_lat;
           const uLng = user.longitude || user.geofence_center_lng;
@@ -516,68 +507,42 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
           const isUncertain = user.gps_status === 'GPS UNCERTAIN';
           const isSignalLost = user.gps_status === 'LOCATION SIGNAL LOST';
 
-          let markerColor = 'bg-emerald-500 border-emerald-400 text-white';
-          let pulseColor = 'bg-emerald-500/40';
-
-          if (isUncertain) {
-            markerColor = 'bg-purple-600 border-purple-400 text-white';
-            pulseColor = 'bg-purple-500/40';
-          } else if (isSignalLost) {
-            markerColor = 'bg-slate-600 border-slate-400 text-white';
-            pulseColor = '';
-          } else if (user.status === 'LEAVE') {
-            markerColor = 'bg-amber-500 border-amber-400 text-white';
-            pulseColor = '';
-          } else if (user.status === 'OUTSIDE') {
-            markerColor = 'bg-slate-600 border-slate-400 text-slate-200';
-            pulseColor = '';
-          }
-
-          const html = `
-            <div class="relative flex items-center justify-center cursor-pointer transition-transform ${isSelected ? 'scale-125 z-50' : ''}">
-              ${pulseColor ? `<span class="absolute -inset-1.5 rounded-full ${pulseColor} animate-ping"></span>` : ''}
-              <div class="w-8 h-8 rounded-full ${markerColor} border-2 flex items-center justify-center shadow-lg relative z-10 text-[10px] font-black">
-                ${isPresent ? '✓' : user.status === 'LEAVE' ? '➔' : '●'}
-              </div>
-              <div class="absolute -bottom-5 bg-slate-900/95 text-[9px] font-mono font-bold text-white px-1.5 py-0.2 rounded border border-slate-700 shadow whitespace-nowrap">
-                ${user.user_id}
-              </div>
-            </div>
-          `;
-
-          const userIcon = L.divIcon({
-            html,
-            className: 'custom-attendance-marker',
-            iconSize: [32, 32],
-            iconAnchor: [16, 16],
-            popupAnchor: [0, -18],
-          });
+          const icon = createAttendanceUserIcon(user, isSelected);
+          const isPopupOpen = activeUserPopupId === user.user_id || isSelected;
 
           return (
             <React.Fragment key={user.user_id}>
               {user.accuracy && (
-                <Circle
-                  center={[uLat, uLng]}
+                <CircleF
+                  center={{ lat: uLat, lng: uLng }}
                   radius={user.accuracy}
-                  pathOptions={{
-                    color: isUncertain ? '#a855f7' : isPresent ? '#10b981' : '#f59e0b',
-                    weight: 1,
-                    dashArray: '2, 4',
+                  options={{
+                    strokeColor: isUncertain ? '#a855f7' : isPresent ? '#10b981' : '#f59e0b',
+                    strokeOpacity: 0.8,
+                    strokeWeight: 1,
                     fillColor: isUncertain ? '#a855f7' : isPresent ? '#10b981' : '#f59e0b',
                     fillOpacity: 0.15,
                   }}
                 />
               )}
 
-              <Marker
-                position={[uLat, uLng]}
-                icon={userIcon}
-                eventHandlers={{
-                  click: () => onSelectUser(user.user_id),
+              <MarkerF
+                position={{ lat: uLat, lng: uLng }}
+                icon={icon}
+                title={`${user.name} (${user.user_id})`}
+                onClick={() => {
+                  onSelectUser(user.user_id);
+                  setActiveUserPopupId(user.user_id);
                 }}
-              >
-                <Popup className="attendance-leaflet-popup">
-                  <div className="p-1 min-w-[210px] text-slate-100 font-sans leading-relaxed">
+              />
+
+              {isPopupOpen && (
+                <InfoWindowF
+                  position={{ lat: uLat, lng: uLng }}
+                  onCloseClick={() => setActiveUserPopupId(null)}
+                  options={{ pixelOffset: new google.maps.Size(0, -18) }}
+                >
+                  <div className="p-2 min-w-[210px] text-slate-100 font-sans leading-relaxed bg-slate-900 rounded-lg border border-slate-700 shadow-xl">
                     <div className="flex items-center justify-between border-b border-slate-700 pb-1.5 mb-2">
                       <div>
                         <span className="font-mono font-black text-sm text-blue-400">{user.user_id}</span>
@@ -613,7 +578,9 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
                         <>
                           <div className="flex items-center justify-between text-slate-300">
                             <span className="text-slate-400">Entry:</span>
-                            <span className="font-mono text-emerald-400 font-bold">{user.entry_time || '--'}</span>
+                            <span className="font-mono text-emerald-400 font-bold">
+                              {user.entry_time || '--'}
+                            </span>
                           </div>
                           <div className="flex items-center justify-between text-slate-300">
                             <span className="text-slate-400">Duration:</span>
@@ -624,7 +591,9 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
                         <>
                           <div className="flex items-center justify-between text-slate-300">
                             <span className="text-slate-400">Exit:</span>
-                            <span className="font-mono text-amber-400 font-bold">{user.exit_time || '--'}</span>
+                            <span className="font-mono text-amber-400 font-bold">
+                              {user.exit_time || '--'}
+                            </span>
                           </div>
                           <div className="flex items-center justify-between text-slate-300">
                             <span className="text-slate-400">Duration:</span>
@@ -649,12 +618,12 @@ export const AttendanceMap: React.FC<AttendanceMapProps> = ({
                       </div>
                     </div>
                   </div>
-                </Popup>
-              </Marker>
+                </InfoWindowF>
+              )}
             </React.Fragment>
           );
         })}
-      </MapContainer>
+      </GoogleMap>
     </div>
   );
 };

@@ -34,68 +34,56 @@
   background: #334155;
 }
 
-/* Leaflet Map Customization for Command Center */
-.leaflet-container {
-  width: 100%;
-  height: 100%;
-  background-color: #0b1329 !important;
-  font-family: 'Inter', sans-serif;
-  z-index: 0 !important;
-  position: relative;
+/* Google Maps Customization & Anti-Seam Tile Rendering */
+.gm-style {
+  background-color: #e5e3df;
 }
 
-/* Constrain Leaflet panes and controls so modals & overlays always stay on top */
-.leaflet-pane {
-  z-index: 10 !important;
+/* Prevent Tailwind CSS reset from distorting 256x256 map tiles into boxes */
+.gm-style img {
+  max-width: none !important;
+  max-height: none !important;
+  border-style: none !important;
+  outline: none !important;
+  transform: translateZ(0);
 }
 
-.leaflet-top,
-.leaflet-bottom {
-  z-index: 20 !important;
+.gm-style canvas {
+  transform: translateZ(0);
 }
 
-.leaflet-tile {
-  image-rendering: auto;
+.gm-style div {
+  box-sizing: content-box;
 }
 
-.leaflet-dark-filter .leaflet-tile {
-  filter: brightness(0.85) invert(1) contrast(2) hue-rotate(200deg) saturate(0.4);
-}
-
-.leaflet-control-zoom {
-  border: 1px solid #1e293b !important;
-  border-radius: 8px !important;
-  overflow: hidden;
-}
-
-.leaflet-control-zoom a {
+.gm-style .gm-style-iw-c {
+  box-sizing: border-box !important;
   background-color: #0f172a !important;
-  color: #94a3b8 !important;
-  border-bottom: 1px solid #1e293b !important;
-}
-
-.leaflet-control-zoom a:hover {
-  background-color: #1e293b !important;
-  color: #38bdf8 !important;
-}
-
-.leaflet-popup-content-wrapper {
-  background: #0f172a !important;
   color: #e2e8f0 !important;
   border: 1px solid #334155 !important;
-  border-radius: 8px !important;
+  border-radius: 12px !important;
   box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.7), 0 8px 10px -6px rgba(0, 0, 0, 0.7) !important;
   padding: 0 !important;
 }
 
-.leaflet-popup-content {
-  margin: 12px 14px !important;
-  line-height: 1.4 !important;
+.gm-style .gm-style-iw-d {
+  box-sizing: border-box !important;
+  overflow: auto !important;
+  padding: 0 !important;
 }
 
-.leaflet-popup-tip {
+.gm-style .gm-style-iw-tc::after {
   background: #0f172a !important;
-  border: 1px solid #334155 !important;
+}
+
+.gm-style button[title="Close"] {
+  filter: invert(1) brightness(0.8) !important;
+  top: 6px !important;
+  right: 6px !important;
+}
+
+.gm-style .gm-style-cc {
+  opacity: 0.65;
 }
 
 /* Custom Marker Styling */

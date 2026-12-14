@@ -20,29 +20,30 @@ import {
   UserPlus,
   UserCheck,
   Search,
+  Loader2,
 } from 'lucide-react';
-import L from 'leaflet';
 import { useMonitoring } from '../context/MonitoringContext';
 import { useAuth } from '../context/AuthContext';
 import { Geofence } from '../types';
-import { MapContainer, TileLayer, Circle, Marker, Popup, useMapEvents, useMap } from 'react-leaflet';
+import { GoogleMap, useJsApiLoader, CircleF, MarkerF, InfoWindowF } from '@react-google-maps/api';
+import {
+  GOOGLE_MAPS_API_KEY,
+  MAPS_LIBRARIES,
+  DARK_MAP_STYLE,
+  DEFAULT_MAP_CENTER,
+  getPinCenterIcon,
+  getSearchPinIcon,
+  getGoogleRedPinIcon,
+  getGoogleGeofenceCenterPinIcon,
+  getMyCurrentLocationIcon,
+  getStandardMapOptions,
+} from '../config/maps';
 import { Modal } from '../components/common/Modal';
 import { EnrollmentModal } from '../components/EnrollmentModal';
 import { formatCoordinates } from '../lib/geofence';
 import { isValidCoordinate } from '../components/map/LiveMap';
 import { apiCheckGeofence } from '../lib/api';
 import { personsApi, Person } from '../api/persons';
-
-// =====================================================================
-// MAP FLY-TO CONTROLLER (for place search)
-// =====================================================================
-function MapFlyToGeo({ target }: { target: [number, number] | null }) {
-  const map = useMap();
-  useEffect(() => {
-    if (target) map.flyTo(target, 16, { animate: true, duration: 1.2 });
-  }, [target, map]);
-  return null;
-}
 
 // =====================================================================
 // NOMINATIM GEOCODER TYPE
@@ -74,6 +75,32 @@ function GeoMapSearchBar({ onSelect }: { onSelect: (lat: number, lng: number, na
   const doSearch = useCallback(async (query: string) => {
     if (query.trim().length < 2) { setHits([]); setOpen(false); return; }
     setLoading(true); setErr('');
+
+    // Primary: Google Maps Geocoder if loaded
+    if (typeof window !== 'undefined' && (window as any).google?.maps?.Geocoder) {
+      try {
+        const geocoder = new (window as any).google.maps.Geocoder();
+        const res = await geocoder.geocode({ address: query });
+        if (res && res.results && res.results.length > 0) {
+          const mapped: NominatimHit[] = res.results.slice(0, 6).map((item: any, idx: number) => ({
+            place_id: idx,
+            display_name: item.formatted_address,
+            lat: item.geometry.location.lat().toString(),
+            lon: item.geometry.location.lng().toString(),
+            type: item.types?.[0] || 'location',
+            class: 'google_maps',
+          }));
+          setHits(mapped);
+          setOpen(true);
+          setSelIdx(-1);
+          setLoading(false);
+          return;
+        }
+      } catch (gErr) {
+        // Fallback
+      }
+    }
+
     try {
       const res = await fetch(
         `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=6&addressdetails=0`,
@@ -137,16 +164,25 @@ function GeoMapSearchBar({ onSelect }: { onSelect: (lat: number, lng: number, na
   return (
     <div
       ref={wrapRef}
-      className="absolute top-3 left-1/2 -translate-x-1/2 z-[2000] w-full max-w-sm px-3"
+      className="absolute top-3 left-4 z-[2000] w-[calc(100%-2rem)] max-w-sm"
       style={{ pointerEvents: 'auto' }}
     >
-      {/* Input */}
-      <div className={`flex items-center gap-2 bg-slate-900/95 backdrop-blur-lg border ${
-        focused ? 'border-blue-500 shadow-lg shadow-blue-900/30' : 'border-slate-700'
-      } rounded-xl px-3 py-2 transition shadow-2xl`}>
-        {loading
-          ? <svg className="w-4 h-4 text-blue-400 animate-spin shrink-0" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeDasharray="40" strokeDashoffset="15"/></svg>
-          : <Search className="w-4 h-4 text-slate-400 shrink-0" />}
+      {/* Input - Google Maps Mobile Floating Pill */}
+      <div className={`flex items-center gap-2.5 bg-white text-slate-800 rounded-full px-3.5 py-2.5 shadow-xl border border-slate-200 transition ${
+        focused ? 'ring-2 ring-blue-500 shadow-blue-500/20' : 'hover:shadow-2xl'
+      }`}>
+        {loading ? (
+          <svg className="w-4 h-4 text-blue-500 animate-spin shrink-0" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeDasharray="40" strokeDashoffset="15" />
+          </svg>
+        ) : (
+          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.24v3.15C3.26 21.36 7.33 24 12 24z" />
+            <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.24C.45 8.16 0 9.98 0 12s.45 3.84 1.24 5.42l4.04-3.15z" />
+            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.24 6.58l4.04 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
+          </svg>
+        )}
         <input
           ref={inputRef}
           value={q}
@@ -154,15 +190,15 @@ function GeoMapSearchBar({ onSelect }: { onSelect: (lat: number, lng: number, na
           onFocus={() => { setFocused(true); if (hits.length > 0) setOpen(true); }}
           onBlur={() => setFocused(false)}
           onKeyDown={kbNav}
-          placeholder="Search location on map..."
-          className="flex-1 bg-transparent text-xs text-white placeholder-slate-500 outline-none font-sans"
+          placeholder="Search Google Maps..."
+          className="flex-1 bg-transparent text-xs text-slate-800 placeholder-slate-400 outline-none font-sans font-medium"
           autoComplete="off"
           spellCheck={false}
         />
         {q && (
           <button
             onClick={() => { setQ(''); setHits([]); setOpen(false); setErr(''); inputRef.current?.focus(); }}
-            className="text-slate-500 hover:text-white transition p-0.5"
+            className="text-slate-400 hover:text-slate-700 transition p-0.5 rounded-full hover:bg-slate-100"
             tabIndex={-1}
           >
             <X className="w-3.5 h-3.5" />
@@ -172,7 +208,7 @@ function GeoMapSearchBar({ onSelect }: { onSelect: (lat: number, lng: number, na
 
       {/* Dropdown */}
       {open && hits.length > 0 && (
-        <div className="mt-1 bg-slate-900/98 backdrop-blur-xl border border-slate-700 rounded-xl overflow-hidden shadow-2xl divide-y divide-slate-800">
+        <div className="mt-1.5 bg-white text-slate-800 border border-slate-200 rounded-2xl overflow-hidden shadow-2xl divide-y divide-slate-100">
           {hits.map((r, i) => {
             const short = r.display_name.split(',').slice(0, 2).join(', ');
             const ctx   = r.display_name.split(',').slice(2, 4).join(', ');
@@ -180,16 +216,16 @@ function GeoMapSearchBar({ onSelect }: { onSelect: (lat: number, lng: number, na
               <button
                 key={r.place_id}
                 onClick={() => pick(r)}
-                className={`w-full text-left px-3 py-2 flex items-start gap-2 transition ${
-                  i === selIdx ? 'bg-blue-600/30 text-white' : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                className={`w-full text-left px-3.5 py-2.5 flex items-start gap-2.5 transition ${
+                  i === selIdx ? 'bg-blue-50 text-blue-700' : 'hover:bg-slate-50 text-slate-800'
                 }`}
               >
                 <span className="text-sm shrink-0 mt-0.5">{typeIcon(r)}</span>
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold truncate">{short}</div>
+                  <div className="text-xs font-semibold truncate text-slate-900">{short}</div>
                   {ctx && <div className="text-[10px] text-slate-500 truncate">{ctx.trim()}</div>}
                 </div>
-                <span className="ml-auto shrink-0 text-[10px] font-mono text-slate-600">
+                <span className="ml-auto shrink-0 text-[10px] font-mono text-slate-400">
                   {parseFloat(r.lat).toFixed(2)}, {parseFloat(r.lon).toFixed(2)}
                 </span>
               </button>
@@ -200,7 +236,7 @@ function GeoMapSearchBar({ onSelect }: { onSelect: (lat: number, lng: number, na
 
       {/* Error */}
       {!open && err && q.length >= 2 && !loading && (
-        <div className="mt-1 bg-slate-900/95 border border-slate-700 rounded-xl px-3 py-2 text-[11px] text-slate-400 text-center shadow-xl">
+        <div className="mt-1.5 bg-white border border-rose-200 rounded-xl px-3 py-2 text-[11px] text-rose-600 text-center shadow-lg">
           {err}
         </div>
       )}
@@ -208,63 +244,18 @@ function GeoMapSearchBar({ onSelect }: { onSelect: (lat: number, lng: number, na
   );
 }
 
-// Interactive Pin Marker Icon
-const createPinMarkerIcon = () =>
-  L.divIcon({
-    html: `
-      <div style="position: relative; width: 38px; height: 38px; display: flex; align-items: center; justify-content: center;">
-        <div style="position: absolute; width: 100%; height: 100%; border-radius: 50%; background: rgba(6, 182, 212, 0.45); animation: pulse-ring 1.8s infinite;"></div>
-        <div style="
-          width: 30px;
-          height: 30px;
-          border-radius: 50%;
-          background: #0284c7;
-          border: 2.5px solid #ffffff;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          box-shadow: 0 4px 14px rgba(0,0,0,0.7);
-          color: white;
-          cursor: grab;
-        ">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="22" y1="12" x2="18" y2="12"></line>
-            <line x1="6" y1="12" x2="2" y2="12"></line>
-            <line x1="12" y1="6" x2="12" y2="2"></line>
-            <line x1="12" y1="22" x2="12" y2="18"></line>
-          </svg>
-        </div>
-      </div>
-    `,
-    className: 'custom-pin-marker',
-    iconSize: [38, 38],
-    iconAnchor: [19, 19],
-    popupAnchor: [0, -20],
-  });
-
-// Map click event interceptor for click-to-pin
-function MapPinClickHandler({
-  isPinning,
-  onMapClick,
-}: {
-  isPinning: boolean;
-  onMapClick: (lat: number, lng: number) => void;
-}) {
-  useMapEvents({
-    click(e) {
-      if (isPinning) {
-        onMapClick(e.latlng.lat, e.latlng.lng);
-      }
-    },
-  });
-  return null;
-}
-
 export const Geofences: React.FC = () => {
   const { geofences, addGeofence, deleteGeofence, users, refreshData } = useMonitoring();
   const { hasRole } = useAuth();
   const canModify = hasRole(['SUPER_ADMIN', 'ADMIN']);
+
+  const { isLoaded, loadError } = useJsApiLoader({
+    id: 'google-map-script',
+    googleMapsApiKey: GOOGLE_MAPS_API_KEY,
+    libraries: MAPS_LIBRARIES,
+  });
+
+  const mapRef = useRef<google.maps.Map | null>(null);
 
   // ── Search & Filter state ──────────────────────────────────
   const [searchQuery, setSearchQuery] = useState('');
@@ -273,17 +264,46 @@ export const Geofences: React.FC = () => {
   // ── Map place-search state ─────────────────────────────────
   const [mapSearchTarget, setMapSearchTarget] = useState<[number, number] | null>(null);
   const [mapSearchPin, setMapSearchPin] = useState<{ lat: number; lng: number; name: string } | null>(null);
-  const mapSearchPinIcon = L.divIcon({
-    html: `<div style="background:linear-gradient(135deg,#6366f1,#2563eb);color:white;font-size:10px;font-weight:900;padding:3px 9px;border-radius:12px;border:2px solid white;box-shadow:0 4px 12px rgba(0,0,0,0.5);text-align:center;letter-spacing:0.5px;white-space:nowrap;">📍 LOCATION</div>`,
-    className: 'geo-search-pin',
-    iconSize: [100, 24],
-    iconAnchor: [50, 12],
-    popupAnchor: [0, -16],
-  });
+  const [showSearchPopup, setShowSearchPopup] = useState(false);
+  const [selectedGeoPopup, setSelectedGeoPopup] = useState<Geofence | null>(null);
+  const [showPinPopup, setShowPinPopup] = useState(false);
+
   function handleMapPlaceSelect(lat: number, lng: number, name: string) {
     setMapSearchTarget([lat, lng]);
     setMapSearchPin({ lat, lng, name });
+    setShowSearchPopup(true);
+    mapRef.current?.panTo({ lat, lng });
+    mapRef.current?.setZoom(16);
   }
+
+  // Google Maps Mobile View Modes: 'roadmap' (Authentic Mobile Google Maps), 'satellite', 'terrain', 'dark'
+  const [mapStyleMode, setMapStyleMode] = useState<'roadmap' | 'satellite' | 'terrain' | 'dark'>('roadmap');
+  const [showLayerMenu, setShowLayerMenu] = useState(false);
+  const [myGpsLocation, setMyGpsLocation] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
+  const [isAcquiringGps, setIsAcquiringGps] = useState(false);
+
+  const locateMyDevice = useCallback(() => {
+    if (!navigator.geolocation) return;
+    setIsAcquiringGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const coords = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy || 10,
+        };
+        setMyGpsLocation(coords);
+        setIsAcquiringGps(false);
+        mapRef.current?.panTo({ lat: coords.lat, lng: coords.lng });
+        mapRef.current?.setZoom(17);
+      },
+      (err) => {
+        setIsAcquiringGps(false);
+        console.warn('Geolocation error:', err.message);
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  }, []);
 
   const [isEnrollModalOpen, setIsEnrollModalOpen] = useState(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -759,7 +779,7 @@ export const Geofences: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Column: OpenStreetMap Geofence Spatial Preview (7 Cols) */}
+        {/* Right Column: Google Maps Geofence Spatial Preview (7 Cols) */}
         <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xl min-h-[500px] flex flex-col">
           <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/60 flex items-center justify-between text-xs">
             <span className="font-bold text-white flex items-center gap-1.5">
@@ -816,159 +836,328 @@ export const Geofences: React.FC = () => {
             {/* Floating place-search bar */}
             <GeoMapSearchBar onSelect={handleMapPlaceSelect} />
 
-            <MapContainer
-              center={
-                pinnedCoord
-                  ? [pinnedCoord.lat, pinnedCoord.lng]
-                  : geofences.length > 0 && isValidCoordinate(geofences[0].center_latitude, geofences[0].center_longitude)
-                  ? [geofences[0].center_latitude, geofences[0].center_longitude]
-                  : users[0]?.current_location && isValidCoordinate(users[0].current_location.latitude, users[0].current_location.longitude)
-                  ? [users[0].current_location.latitude, users[0].current_location.longitude]
-                  : [20.5937, 78.9629]
-              }
-              zoom={geofences.length > 0 || users[0]?.current_location || pinnedCoord ? 15 : 5}
-              style={{ width: '100%', height: '100%' }}
-              attributionControl={true}
-            >
-              <TileLayer
-                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-              />
+            {isLoaded ? (
+              <GoogleMap
+                mapContainerStyle={{
+                  width: '100%',
+                  height: '100%',
+                  minHeight: '440px',
+                  backgroundColor: mapStyleMode === 'dark' ? '#090d16' : '#e5e3df',
+                }}
+                center={
+                  pinnedCoord
+                    ? { lat: pinnedCoord.lat, lng: pinnedCoord.lng }
+                    : geofences.length > 0 && isValidCoordinate(Number(geofences[0].center_latitude ?? (geofences[0] as any).latitude), Number(geofences[0].center_longitude ?? (geofences[0] as any).longitude))
+                    ? { lat: Number(geofences[0].center_latitude ?? (geofences[0] as any).latitude), lng: Number(geofences[0].center_longitude ?? (geofences[0] as any).longitude) }
+                    : users[0]?.current_location && isValidCoordinate(users[0].current_location.latitude, users[0].current_location.longitude)
+                    ? { lat: users[0].current_location.latitude, lng: users[0].current_location.longitude }
+                    : DEFAULT_MAP_CENTER
+                }
+                zoom={geofences.length > 0 || users[0]?.current_location || pinnedCoord ? 15 : 5}
+                options={getStandardMapOptions(mapStyleMode)}
+                onLoad={(m) => {
+                  mapRef.current = m;
+                }}
+                onUnmount={() => {
+                  mapRef.current = null;
+                }}
+                onClick={(e) => {
+                  if (e.latLng && isPinMode) {
+                    handleMapPinClick(e.latLng.lat(), e.latLng.lng());
+                  }
+                }}
+              >
+                {/* Real Device GPS Location (Blue Dot with Accuracy Halo) */}
+                {myGpsLocation && (
+                  <React.Fragment>
+                    <CircleF
+                      center={{ lat: myGpsLocation.lat, lng: myGpsLocation.lng }}
+                      radius={Math.max(10, myGpsLocation.accuracy)}
+                      options={{
+                        strokeColor: '#3b82f6',
+                        strokeOpacity: 0.6,
+                        strokeWeight: 1.5,
+                        fillColor: '#3b82f6',
+                        fillOpacity: 0.16,
+                      }}
+                    />
+                    <MarkerF
+                      position={{ lat: myGpsLocation.lat, lng: myGpsLocation.lng }}
+                      icon={getMyCurrentLocationIcon()}
+                      title="Your Device Location"
+                      zIndex={100}
+                    />
+                  </React.Fragment>
+                )}
 
-              {/* Click-to-Pin event interceptor */}
-              <MapPinClickHandler isPinning={isPinMode} onMapClick={handleMapPinClick} />
+                {/* Search result pin marker */}
+                {mapSearchPin && (
+                  <>
+                    <MarkerF
+                      position={{ lat: mapSearchPin.lat, lng: mapSearchPin.lng }}
+                      icon={getSearchPinIcon()}
+                      onClick={() => setShowSearchPopup(true)}
+                    />
+                    {showSearchPopup && (
+                      <InfoWindowF
+                        position={{ lat: mapSearchPin.lat, lng: mapSearchPin.lng }}
+                        onCloseClick={() => setShowSearchPopup(false)}
+                        options={{ pixelOffset: new google.maps.Size(0, -18) }}
+                      >
+                        <div className="min-w-[180px] text-xs p-1 space-y-1.5 bg-slate-900 text-slate-100 rounded-lg border border-slate-700 shadow-xl">
+                          <div className="font-bold text-sm text-white flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5 text-blue-400" />
+                            Location Found
+                          </div>
+                          <div className="text-slate-300 text-[11px] leading-relaxed">
+                            {mapSearchPin.name.split(',').slice(0, 3).join(', ')}
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-500 pt-1 border-t border-slate-800">
+                            {mapSearchPin.lat.toFixed(5)}°, {mapSearchPin.lng.toFixed(5)}°
+                          </div>
+                          <div className="flex gap-2 pt-0.5">
+                            <button
+                              onClick={() => {
+                                setPinnedCoord({ lat: mapSearchPin.lat, lng: mapSearchPin.lng });
+                                setPinName(mapSearchPin.name.split(',')[0]);
+                                setIsPinMode(true);
+                                setShowSearchPopup(false);
+                              }}
+                              className="flex-1 bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-bold py-1 px-2 rounded transition"
+                            >
+                              📍 Set as Geofence Center
+                            </button>
+                            <button
+                              onClick={() => {
+                                setMapSearchPin(null);
+                                setShowSearchPopup(false);
+                              }}
+                              className="text-slate-500 hover:text-red-400 text-[10px] px-1.5 rounded transition"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                      </InfoWindowF>
+                    )}
+                  </>
+                )}
 
-              {/* Fly to searched location */}
-              <MapFlyToGeo target={mapSearchTarget} />
+                {/* Existing active geofences */}
+                {geofences.map((geo) => {
+                  const lat = Number(geo.center_latitude ?? (geo as any).latitude);
+                  const lng = Number(geo.center_longitude ?? (geo as any).longitude);
+                  const radius = Number(geo.radius_meters ?? (geo as any).radius ?? 150);
+                  if (!isValidCoordinate(lat, lng)) return null;
 
-              {/* Search result pin marker */}
-              {mapSearchPin && (
-                <Marker
-                  position={[mapSearchPin.lat, mapSearchPin.lng]}
-                  icon={mapSearchPinIcon}
-                >
-                  <Popup>
-                    <div className="min-w-[180px] text-xs p-1 space-y-1.5">
-                      <div className="font-bold text-sm text-white flex items-center gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-blue-400" />
-                        Location Found
-                      </div>
-                      <div className="text-slate-300 text-[11px] leading-relaxed">
-                        {mapSearchPin.name.split(',').slice(0, 3).join(', ')}
-                      </div>
-                      <div className="font-mono text-[10px] text-slate-500 pt-1 border-t border-slate-800">
-                        {mapSearchPin.lat.toFixed(5)}°, {mapSearchPin.lng.toFixed(5)}°
-                      </div>
-                      <div className="flex gap-2 pt-0.5">
-                        <button
-                          onClick={() => {
-                            setPinnedCoord({ lat: mapSearchPin.lat, lng: mapSearchPin.lng });
-                            setPinName(mapSearchPin.name.split(',')[0]);
-                            setIsPinMode(true);
-                          }}
-                          className="flex-1 bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-bold py-1 px-2 rounded transition"
+                  return (
+                    <React.Fragment key={geo.id}>
+                      {/* Official Google Maps Mobile Blue Boundary */}
+                      <CircleF
+                        center={{ lat, lng }}
+                        radius={radius}
+                        options={{
+                          strokeColor: '#1a73e8',
+                          strokeOpacity: 0.95,
+                          fillColor: '#4285f4',
+                          fillOpacity: 0.16,
+                          strokeWeight: 2.5,
+                          zIndex: 10,
+                        }}
+                        onClick={() => setSelectedGeoPopup(geo)}
+                      />
+
+                      {/* Google Maps Geofence Center Pin */}
+                      <MarkerF
+                        position={{ lat, lng }}
+                        icon={getGoogleGeofenceCenterPinIcon()}
+                        title={`${geo.name || 'Operational Geofence'} (${radius}m)`}
+                        onClick={() => setSelectedGeoPopup(geo)}
+                        zIndex={20}
+                      />
+
+                      {selectedGeoPopup?.id === geo.id && (
+                        <InfoWindowF
+                          position={{ lat, lng }}
+                          onCloseClick={() => setSelectedGeoPopup(null)}
+                          options={{ pixelOffset: new google.maps.Size(0, -10) }}
                         >
-                          📍 Set as Geofence Center
-                        </button>
-                        <button
-                          onClick={() => setMapSearchPin(null)}
-                          className="text-slate-500 hover:text-red-400 text-[10px] px-1.5 rounded transition"
-                        >
-                          ✕
-                        </button>
+                          <div className="text-xs space-y-1 bg-slate-900 text-slate-100 p-2 rounded-lg border border-slate-700 shadow-xl min-w-[190px]">
+                            <span className="font-bold text-white block">
+                              {geo.name || (geo as any).area_name || 'Operational Geofence'}
+                            </span>
+                            {(geo.person_name || geo.person_id) && (
+                              <span className="text-cyan-400 text-[11px] font-semibold block">
+                                👤 Enrolled: {geo.person_name || 'Officer'} ({geo.employee_id || geo.person_id})
+                              </span>
+                            )}
+                            <span className="text-slate-400 text-[11px] block">{geo.department}</span>
+                            <span className="font-mono text-emerald-400 block pt-1">
+                              Radius: {radius}m
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-mono block">
+                              Center: {lat!.toFixed(5)}°, {lng!.toFixed(5)}°
+                            </span>
+                            <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 mt-1">
+                              STATUS: ACTIVE
+                            </span>
+                          </div>
+                        </InfoWindowF>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+
+                {/* Interactive Pinned Marker with live draggable support (Google Maps Red Drop Pin) */}
+                {pinnedCoord && (
+                  <React.Fragment>
+                    <MarkerF
+                      position={{ lat: pinnedCoord.lat, lng: pinnedCoord.lng }}
+                      icon={getGoogleRedPinIcon()}
+                      draggable={true}
+                      zIndex={999}
+                      onDragEnd={(e) => {
+                        if (e.latLng) {
+                          setPinnedCoord({ lat: e.latLng.lat(), lng: e.latLng.lng() });
+                        }
+                      }}
+                      onClick={() => setShowPinPopup(true)}
+                    />
+
+                    {showPinPopup && (
+                      <InfoWindowF
+                        position={{ lat: pinnedCoord.lat, lng: pinnedCoord.lng }}
+                        onCloseClick={() => setShowPinPopup(false)}
+                        options={{ pixelOffset: new google.maps.Size(0, -20) }}
+                      >
+                        <div className="text-xs space-y-1 font-sans bg-slate-900 text-slate-100 p-2 rounded-lg border border-slate-700 shadow-xl min-w-[180px]">
+                          <strong className="text-rose-400 block font-bold">📍 Pinned Geofence Location</strong>
+                          <span className="text-slate-300 font-mono text-[11px] block">
+                            {pinnedCoord.lat.toFixed(5)}°, {pinnedCoord.lng.toFixed(5)}°
+                          </span>
+                          <span className="text-slate-400 text-[10px] block">
+                            Radius: <strong className="text-cyan-300 font-mono">{pinRadius}m</strong>
+                          </span>
+                          <p className="text-[10px] text-slate-400 pt-0.5">Drag red pin anywhere on map to adjust</p>
+                        </div>
+                      </InfoWindowF>
+                    )}
+
+                    {/* Real-time Dynamic Perimeter Preview Circle */}
+                    <CircleF
+                      center={{ lat: pinnedCoord.lat, lng: pinnedCoord.lng }}
+                      radius={pinRadius}
+                      options={{
+                        strokeColor: '#ea4335',
+                        strokeOpacity: 0.9,
+                        fillColor: '#ea4335',
+                        fillOpacity: 0.18,
+                        strokeWeight: 2.5,
+                        zIndex: 15,
+                      }}
+                    />
+                  </React.Fragment>
+                )}
+              </GoogleMap>
+            ) : (
+              <div className="w-full h-full flex flex-col items-center justify-center bg-slate-950 text-slate-400 text-xs min-h-[440px]">
+                <Loader2 className="w-6 h-6 animate-spin text-blue-500 mb-2" />
+                <span>Loading Google Maps Geofences...</span>
+              </div>
+            )}
+
+            {/* Floating Mobile Google Maps Controls Overlay */}
+            {isLoaded && (
+              <div className="absolute top-4 right-4 z-[1000] flex flex-col items-end gap-2.5 pointer-events-auto">
+                {/* Floating Layers Button (Google Maps Mobile App Style) */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowLayerMenu(!showLayerMenu)}
+                    className="w-10 h-10 bg-white hover:bg-slate-50 text-slate-700 rounded-full shadow-xl border border-slate-200/90 flex items-center justify-center transition active:scale-95"
+                    title="Change Map Layers"
+                  >
+                    <Layers className="w-5 h-5 text-slate-700" />
+                  </button>
+
+                  {/* Layers Menu Dropdown */}
+                  {showLayerMenu && (
+                    <div className="absolute right-0 top-12 bg-white text-slate-800 rounded-2xl shadow-2xl border border-slate-200 p-2 w-48 z-[1100] animate-in fade-in zoom-in-95 duration-150">
+                      <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1">
+                        Map Type
+                      </div>
+                      <div className="space-y-1">
+                        {[
+                          { id: 'roadmap', label: 'Default (Google)', icon: '🗺️' },
+                          { id: 'satellite', label: 'Satellite (Earth)', icon: '🛰️' },
+                          { id: 'terrain', label: 'Terrain', icon: '🏔️' },
+                          { id: 'dark', label: 'Tactical Dark', icon: '🌘' },
+                        ].map((layer) => (
+                          <button
+                            key={layer.id}
+                            type="button"
+                            onClick={() => {
+                              setMapStyleMode(layer.id as any);
+                              setShowLayerMenu(false);
+                            }}
+                            className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition ${
+                              mapStyleMode === layer.id
+                                ? 'bg-blue-50 text-blue-600 font-bold'
+                                : 'hover:bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            <span>{layer.icon}</span>
+                            <span>{layer.label}</span>
+                          </button>
+                        ))}
                       </div>
                     </div>
-                  </Popup>
-                </Marker>
-              )}
+                  )}
+                </div>
 
-              {/* Existing active geofences */}
-              {geofences.map((geo) => {
-                const lat = geo.center_latitude ?? geo.latitude;
-                const lng = geo.center_longitude ?? geo.longitude;
-                const radius = geo.radius_meters ?? geo.radius ?? 150;
-                if (!isValidCoordinate(lat, lng)) return null;
+                {/* Floating Locate Me GPS Button (Google Maps Mobile App Style) */}
+                <button
+                  type="button"
+                  onClick={locateMyDevice}
+                  className="w-10 h-10 bg-white hover:bg-slate-50 text-blue-600 rounded-full shadow-xl border border-slate-200/90 flex items-center justify-center transition active:scale-95"
+                  title="Your Location"
+                >
+                  {isAcquiringGps ? (
+                    <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                  ) : (
+                    <Crosshair className="w-5 h-5 text-blue-600" />
+                  )}
+                </button>
 
-                return (
-                  <Circle
-                    key={geo.id}
-                    center={[lat, lng]}
-                    radius={radius}
-                    pathOptions={{
-                      color: '#3b82f6',
-                      fillColor: '#3b82f6',
-                      fillOpacity: 0.18,
-                      weight: 2,
+                {/* Floating Zoom Controls (+ / -) */}
+                <div className="flex flex-col bg-white rounded-full shadow-xl border border-slate-200/90 overflow-hidden divide-y divide-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (mapRef.current) {
+                        mapRef.current.setZoom((mapRef.current.getZoom() || 15) + 1);
+                      }
                     }}
+                    className="w-10 h-10 hover:bg-slate-50 text-slate-700 flex items-center justify-center text-lg font-bold transition active:scale-95"
+                    title="Zoom in"
                   >
-                    <Popup>
-                      <div className="text-xs space-y-1">
-                        <span className="font-bold text-white block">{geo.name || (geo as any).area_name || 'Operational Geofence'}</span>
-                        {(geo.person_name || geo.person_id) && (
-                          <span className="text-cyan-400 text-[11px] font-semibold block">
-                            👤 Enrolled: {geo.person_name || 'Officer'} ({geo.employee_id || geo.person_id})
-                          </span>
-                        )}
-                        <span className="text-slate-400 text-[11px] block">{geo.department}</span>
-                        <span className="font-mono text-emerald-400 block pt-1">
-                          Radius: {radius}m
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-mono block">
-                          Center: {lat.toFixed(5)}°, {lng.toFixed(5)}°
-                        </span>
-                        <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 mt-1">
-                          STATUS: ACTIVE
-                        </span>
-                      </div>
-                    </Popup>
-                  </Circle>
-                );
-              })}
-
-              {/* Interactive Pinned Marker with live draggable support */}
-              {pinnedCoord && (
-                <>
-                  <Marker
-                    position={[pinnedCoord.lat, pinnedCoord.lng]}
-                    icon={createPinMarkerIcon()}
-                    draggable={true}
-                    eventHandlers={{
-                      dragend(e) {
-                        const m = e.target;
-                        const pos = m.getLatLng();
-                        setPinnedCoord({ lat: pos.lat, lng: pos.lng });
-                      },
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (mapRef.current) {
+                        mapRef.current.setZoom((mapRef.current.getZoom() || 15) - 1);
+                      }
                     }}
+                    className="w-10 h-10 hover:bg-slate-50 text-slate-700 flex items-center justify-center text-lg font-bold transition active:scale-95"
+                    title="Zoom out"
                   >
-                    <Popup>
-                      <div className="text-xs space-y-1 font-sans">
-                        <strong className="text-cyan-400 block font-bold">🎯 Pinned Geofence Center</strong>
-                        <span className="text-slate-300 font-mono text-[11px] block">
-                          {pinnedCoord.lat.toFixed(5)}°, {pinnedCoord.lng.toFixed(5)}°
-                        </span>
-                        <span className="text-slate-400 text-[10px] block">
-                          Radius: <strong className="text-cyan-300 font-mono">{pinRadius}m</strong>
-                        </span>
-                        <p className="text-[10px] text-slate-500 pt-0.5">Drag pin anywhere on map to adjust</p>
-                      </div>
-                    </Popup>
-                  </Marker>
-
-                  {/* Real-time Dynamic Glowing Perimeter Preview Circle */}
-                  <Circle
-                    center={[pinnedCoord.lat, pinnedCoord.lng]}
-                    radius={pinRadius}
-                    pathOptions={{
-                      color: '#06b6d4',
-                      fillColor: '#0284c7',
-                      fillOpacity: 0.22,
-                      weight: 2.5,
-                      dashArray: '6, 6',
-                    }}
-                  />
-                </>
-              )}
-            </MapContainer>
+                    −
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Real-Time Pinned Geofence Configurator & Radius Tuning Dock */}

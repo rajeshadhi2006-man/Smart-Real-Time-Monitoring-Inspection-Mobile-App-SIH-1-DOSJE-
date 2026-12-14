@@ -7,7 +7,7 @@ This repository delivers a **Rapido / Uber-style real-time live location trackin
 
 ## 🚀 Key Highlights & Architecture
 
-- **Zero Paid Maps / Zero Vendor Lock-in**: Powered exclusively by **Leaflet.js** and **OpenStreetMap** (OSM) standard tiles and CartoDB Tactical Dark tiles. No Google Maps API keys or Mapbox billing required.
+- **Google Maps Platform Integration**: Powered by **Google Maps JavaScript API v3** with support for Tactical Dark, Satellite Hybrid, Roadmap, and Terrain layers, real-time animated markers, accuracy halos, and geodesic boundary rendering.
 - **Native Device Geolocation**: Ingests high-precision GNSS telemetry (`navigator.geolocation.watchPosition` with `enableHighAccuracy: true` for browser/laptops, and native Flutter location plugins for mobile phones).
 - **Sub-Second Real-Time Telemetry**: Real-time bi-directional WebSockets between field units and the FastAPI Python server (`/ws/live` and `/ws/location/{user_id}`).
 - **Smooth Uber/Rapido Marker Interpolation**: Position updates glide smoothly using cubic ease-out coordinate interpolation instead of jarring marker teleportation.
@@ -32,7 +32,7 @@ Flutter Mobile User App / Browser Geolocation
                   ↓
        Government React Command Dashboard (:5173)
                   ↓
-          Leaflet.js + OpenStreetMap
+          Google Maps Platform (v3)
                   ↓
    Smooth Animated Live Moving User Marker
 ```
@@ -58,7 +58,7 @@ Flutter Mobile User App / Browser Geolocation
 │   ├── hooks/
 │   │   └── useLiveLocations.ts  # Multi-user Map state, smooth coordinate interpolation, and live tracking
 │   ├── components/
-│   │   ├── LiveMap.tsx          # Fullscreen Leaflet map, OSM tiles, accuracy circles, route polylines
+│   │   ├── LiveMap.tsx          # Fullscreen Google Maps, Satellite/Dark/Roadmap, accuracy circles, route polylines
 │   │   ├── UserMarker.tsx       # Custom directional marker with heading rotation & status visual states
 │   │   ├── UserSidebar.tsx      # Government directory sidebar with search, filter, and auto-follow
 │   │   ├── TrackingPanel.tsx    # Command HUD with connection status, SHOW ROUTE, and simulation controls

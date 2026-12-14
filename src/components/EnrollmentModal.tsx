@@ -22,8 +22,15 @@ import {
   Upload,
 } from 'lucide-react';
 import { personsApi } from '../api/persons';
-import { MapContainer, TileLayer, Circle, Marker } from 'react-leaflet';
-import L from 'leaflet';
+import { GoogleMap, useJsApiLoader, CircleF, MarkerF } from '@react-google-maps/api';
+import {
+  GOOGLE_MAPS_API_KEY,
+  MAPS_LIBRARIES,
+  DARK_MAP_STYLE,
+  getGoogleGeofenceCenterPinIcon,
+  getGoogleRedPinIcon,
+  getStandardMapOptions,
+} from '../config/maps';
 
 interface EnrollmentModalProps {
   isOpen: boolean;
@@ -33,21 +40,6 @@ interface EnrollmentModalProps {
   onSwitchToDrawMode?: () => void;
 }
 
-// Marker icon for geofence center preview
-const centerPinIcon = L.divIcon({
-  html: `
-    <div style="width: 28px; height: 28px; border-radius: 50%; background: #0284c7; border: 3px solid #ffffff; box-shadow: 0 4px 12px rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; color: white;">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="3"></circle>
-        <path d="M12 2v3m0 14v3M2 12h3m14 0h3"></path>
-      </svg>
-    </div>
-  `,
-  className: 'enrollment-center-marker',
-  iconSize: [28, 28],
-  iconAnchor: [14, 14],
-});
-
 export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
   isOpen,
   onClose,
@@ -55,6 +47,12 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
   initialCoords,
   onSwitchToDrawMode,
 }) => {
+  const { isLoaded } = useJsApiLoader({
+    id: 'google-map-script',
+    googleMapsApiKey: GOOGLE_MAPS_API_KEY,
+    libraries: MAPS_LIBRARIES,
+  });
+
   // Person Information (Section 1)
   const [fullName, setFullName] = useState('');
   const [employeeId, setEmployeeId] = useState('');
@@ -766,30 +764,45 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
               </div>
             </div>
 
-            {/* Interactive Leaflet Map Preview */}
-            <div className="rounded-xl overflow-hidden border border-slate-800 h-44 relative shadow">
-              <MapContainer
-                center={[latPreview, lngPreview]}
-                zoom={15}
-                style={{ height: '100%', width: '100%' }}
-                attributionControl={false}
-              >
-                <TileLayer url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png" />
-                <Marker position={[latPreview, lngPreview]} icon={centerPinIcon} />
-                <Circle
-                  center={[latPreview, lngPreview]}
-                  radius={radPreview}
-                  pathOptions={{
-                    color: '#0284c7',
-                    fillColor: '#0284c7',
-                    fillOpacity: 0.2,
-                    weight: 2,
-                    dashArray: '5, 5',
+            {/* Interactive Google Map Preview */}
+            <div className="rounded-xl overflow-hidden border border-slate-700/80 h-48 relative shadow-lg">
+              {isLoaded ? (
+                <GoogleMap
+                  mapContainerStyle={{
+                    height: '100%',
+                    width: '100%',
+                    backgroundColor: '#e5e3df',
                   }}
-                />
-              </MapContainer>
-              <div className="absolute top-2 left-2 z-[500] bg-slate-900/90 backdrop-blur-md px-2.5 py-1 rounded-md border border-slate-700 text-[10px] font-mono text-slate-300">
-                📍 Assigned Geofence Boundary: <span className="text-emerald-400 font-bold">{radPreview}m</span>
+                  center={{ lat: latPreview, lng: lngPreview }}
+                  zoom={15}
+                  options={getStandardMapOptions('roadmap')}
+                >
+                  <MarkerF
+                    position={{ lat: latPreview, lng: lngPreview }}
+                    icon={getGoogleGeofenceCenterPinIcon()}
+                  />
+                  <CircleF
+                    center={{ lat: latPreview, lng: lngPreview }}
+                    radius={radPreview}
+                    options={{
+                      strokeColor: '#1a73e8',
+                      strokeOpacity: 0.95,
+                      fillColor: '#4285f4',
+                      fillOpacity: 0.16,
+                      strokeWeight: 2.5,
+                    }}
+                  />
+                </GoogleMap>
+              ) : (
+                <div className="w-full h-full flex items-center justify-center bg-slate-950 text-slate-500 text-xs">
+                  Loading Google Maps Preview...
+                </div>
+              )}
+              {/* Google Maps Mobile Style Floating Badge */}
+              <div className="absolute top-2 left-2 z-[10] bg-white text-slate-800 shadow-md px-3 py-1.5 rounded-full border border-slate-200/90 text-[11px] font-semibold flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-blue-600 animate-ping"></span>
+                <span>Assigned Boundary:</span>
+                <span className="text-blue-600 font-bold font-mono">{radPreview}m</span>
               </div>
             </div>
           </div>

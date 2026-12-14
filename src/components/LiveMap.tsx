@@ -1,30 +1,31 @@
 // ========================================================================
-// LEAFLET FULL-SCREEN INTERACTIVE MAP WITH OPENSTREETMAP & SMOOTH MARKERS
+// GOOGLE MAPS FULL-SCREEN INTERACTIVE MAP WITH SATELLITE & TACTICAL MODES
 // ========================================================================
-import React, { useEffect, useMemo, useState } from 'react';
-import { MapContainer, TileLayer, Circle, Polyline, Marker, Popup, useMap } from 'react-leaflet';
-import 'leaflet/dist/leaflet.css';
-import L from 'leaflet';
+import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react';
+import {
+  GoogleMap,
+  useJsApiLoader,
+  CircleF,
+  PolylineF,
+  MarkerF,
+  InfoWindowF,
+} from '@react-google-maps/api';
 import { UserLocation, CircularGeofence, LocationBreadcrumb } from '../types/location';
 import { UserMarker } from './UserMarker';
 import { GeofenceOverlay } from './Geofence';
-import { Layers, Maximize2, Minimize2, MapPin, Flag } from 'lucide-react';
-
-const startPinIcon = L.divIcon({
-  html: `<div style="background:#10b981; color:white; font-size:10px; font-weight:900; padding:2px 8px; border-radius:12px; border:2px solid white; box-shadow:0 3px 8px rgba(0,0,0,0.5); text-align:center; letter-spacing:0.5px;">START</div>`,
-  className: 'custom-pin-start',
-  iconSize: [54, 22],
-  iconAnchor: [27, 11],
-  popupAnchor: [0, -12],
-});
-
-const currentPinIcon = L.divIcon({
-  html: `<div style="background:#2563eb; color:white; font-size:10px; font-weight:900; padding:2px 8px; border-radius:12px; border:2px solid white; box-shadow:0 3px 8px rgba(0,0,0,0.5); text-align:center; letter-spacing:0.5px;">CURRENT</div>`,
-  className: 'custom-pin-end',
-  iconSize: [66, 22],
-  iconAnchor: [33, 11],
-  popupAnchor: [0, -12],
-});
+import { Maximize2, Minimize2, Loader2, AlertCircle, Crosshair } from 'lucide-react';
+import {
+  GOOGLE_MAPS_API_KEY,
+  MAPS_LIBRARIES,
+  DARK_MAP_STYLE,
+  DEFAULT_MAP_CENTER,
+  getStartBadgeIcon,
+  getCurrentBadgeIcon,
+  getMyCurrentLocationIcon,
+  getGoogleRedPinIcon,
+  getStandardMapOptions,
+} from '../config/maps';
+import { GoogleMobileControls, GoogleMobileSearchPill } from './map/GoogleMobileMapOverlay';
 
 interface LiveMapProps {
   users: UserLocation[];
@@ -37,37 +38,7 @@ interface LiveMapProps {
   showRoute: boolean;
 }
 
-// Helper component inside MapContainer to smoothly follow the selected user
-const MapController: React.FC<{
-  selectedUserId: string | null;
-  isLiveTracking: boolean;
-  animatedCoords: Record<string, { lat: number; lng: number; heading: number }>;
-  users: UserLocation[];
-}> = ({ selectedUserId, isLiveTracking, animatedCoords, users }) => {
-  const map = useMap();
-
-  useEffect(() => {
-    if (!selectedUserId || !isLiveTracking) return;
-
-    const animPos = animatedCoords[selectedUserId];
-    if (animPos) {
-      map.panTo([animPos.lat, animPos.lng], {
-        animate: true,
-        duration: 1.2,
-        easeLinearity: 0.25,
-      });
-    } else {
-      const user = users.find((u) => u.user_id === selectedUserId);
-      if (user) {
-        map.panTo([user.latitude, user.longitude], { animate: true });
-      }
-    }
-  }, [selectedUserId, isLiveTracking, animatedCoords, users, map]);
-
-  return null;
-};
-
-export type TileLayerMode = 'SATELLITE' | 'DARK' | 'OSM' | 'VOYAGER';
+export type GoogleMapMode = 'SATELLITE' | 'DARK' | 'ROADMAP' | 'TERRAIN';
 
 export const LiveMap: React.FC<LiveMapProps> = ({
   users,
@@ -79,171 +50,387 @@ export const LiveMap: React.FC<LiveMapProps> = ({
   isLiveTracking,
   showRoute,
 }) => {
-  const [tileMode, setTileMode] = useState<TileLayerMode>('OSM');
-  const [showLabelsOnSatellite, setShowLabelsOnSatellite] = useState(true);
+  const { isLoaded, loadError } = useJsApiLoader({
+    id: 'google-map-script',
+    googleMapsApiKey: GOOGLE_MAPS_API_KEY,
+    libraries: MAPS_LIBRARIES,
+  });
+
+  const [mapMode, setMapMode] = useState<GoogleMapMode>('ROADMAP');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [myLocation, setMyLocation] = useState<{
+    lat: number;
+    lng: number;
+    accuracy: number;
+    speed?: number;
+  } | null>(null);
+  const [isLocating, setIsLocating] = useState(false);
+  const [locError, setLocError] = useState<string | null>(null);
+  const [showMyLocPopup, setShowMyLocPopup] = useState(false);
 
-  const [deviceGpsCenter, setDeviceGpsCenter] = useState<[number, number] | null>(null);
+  const [activePinPopup, setActivePinPopup] = useState<{
+    type: 'start' | 'current';
+    userId: string;
+    point: LocationBreadcrumb;
+  } | null>(null);
+  const [searchPin, setSearchPin] = useState<{ lat: number; lng: number; name: string } | null>(null);
 
-  useEffect(() => {
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setDeviceGpsCenter([pos.coords.latitude, pos.coords.longitude]);
-        },
-        () => {},
-        { enableHighAccuracy: true, timeout: 5000 }
-      );
+  const mapRef = useRef<google.maps.Map | null>(null);
+  const hasAutoCenteredRef = useRef<boolean>(false);
+
+  const onLoad = useCallback((map: google.maps.Map) => {
+    mapRef.current = map;
+    if (myLocation) {
+      map.panTo({ lat: myLocation.lat, lng: myLocation.lng });
+      map.setZoom(17);
+      hasAutoCenteredRef.current = true;
     }
+  }, [myLocation]);
+
+  const onUnmount = useCallback(() => {
+    mapRef.current = null;
   }, []);
 
-  // Real device location as primary default center, or first active user location
-  const defaultCenter = useMemo<[number, number]>(() => {
+  // High-precision locate function
+  const locateMe = useCallback(() => {
+    if (!('geolocation' in navigator)) {
+      setLocError('Geolocation is not supported by your browser.');
+      return;
+    }
+
+    setIsLocating(true);
+    setLocError(null);
+
+    const applyFix = (lat: number, lng: number, accuracy: number, speed = 0) => {
+      const coords = { lat, lng, accuracy, speed };
+      setMyLocation(coords);
+      setIsLocating(false);
+      if (mapRef.current) {
+        mapRef.current.panTo({ lat, lng });
+        mapRef.current.setZoom(17);
+      }
+    };
+
+    // Try high accuracy GPS hardware first
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        applyFix(
+          pos.coords.latitude,
+          pos.coords.longitude,
+          pos.coords.accuracy,
+          pos.coords.speed !== null ? Math.round(pos.coords.speed * 3.6) : 0
+        );
+      },
+      (err) => {
+        console.warn('[Geolocation] High accuracy failed, trying network fallback:', err.message);
+        // Fallback to network/cell/wifi if GPS hardware timed out
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            applyFix(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, 0);
+          },
+          async (err2) => {
+            // Tier 3 fallback: IP geolocation so map is at least in user's city/area
+            try {
+              const res = await fetch('https://ipapi.co/json/');
+              if (res.ok) {
+                const ipData = await res.json();
+                if (ipData.latitude && ipData.longitude) {
+                  applyFix(ipData.latitude, ipData.longitude, 1200, 0);
+                  return;
+                }
+              }
+            } catch {}
+
+            setIsLocating(false);
+            setLocError(
+              err2.code === 1
+                ? 'Location permission denied. Please click the site settings icon in your browser address bar and choose "Allow" for Location.'
+                : 'Unable to acquire location fix. Please verify device location settings are enabled.'
+            );
+          },
+          { enableHighAccuracy: false, timeout: 12000 }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  }, []);
+
+  // Auto-pan to user's real location when acquired
+  useEffect(() => {
+    if (myLocation && mapRef.current && !hasAutoCenteredRef.current) {
+      hasAutoCenteredRef.current = true;
+      mapRef.current.panTo({ lat: myLocation.lat, lng: myLocation.lng });
+      mapRef.current.setZoom(17);
+    }
+  }, [myLocation]);
+
+  // Request high-precision browser GPS on mount and start active watch
+  useEffect(() => {
+    locateMe();
+
+    if ('geolocation' in navigator) {
+      const watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          setMyLocation({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+            speed: pos.coords.speed !== null ? Math.round(pos.coords.speed * 3.6) : 0,
+          });
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 }
+      );
+
+      return () => {
+        navigator.geolocation.clearWatch(watchId);
+      };
+    }
+  }, [locateMe]);
+
+  // Center resolution: Prioritize user's own real location if available
+  const defaultCenter = useMemo<{ lat: number; lng: number }>(() => {
+    if (myLocation) {
+      return { lat: myLocation.lat, lng: myLocation.lng };
+    }
     if (users.length > 0 && users[0].latitude && users[0].longitude) {
-      return [users[0].latitude, users[0].longitude];
+      return { lat: users[0].latitude, lng: users[0].longitude };
     }
     if (geofences.length > 0 && geofences[0].center_latitude && geofences[0].center_longitude) {
-      return [geofences[0].center_latitude, geofences[0].center_longitude];
+      return { lat: geofences[0].center_latitude, lng: geofences[0].center_longitude };
     }
-    if (deviceGpsCenter) {
-      return deviceGpsCenter;
-    }
-    return [11.0969, 77.0211]; // Live telemetry center fallback
-  }, [users, geofences, deviceGpsCenter]);
+    return DEFAULT_MAP_CENTER;
+  }, [myLocation, users, geofences]);
 
-  const tileConfig = useMemo(() => {
-    switch (tileMode) {
-      case 'SATELLITE':
-        return {
-          url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-          attribution:
-            '&copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, CNES/Airbus DS, USDA, USGS, AeroGRID, IGN, and the GIS User Community',
-          maxZoom: 19,
-        };
-      case 'DARK':
-        return {
-          url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-          attribution:
-            '&copy; Esri &mdash; Esri, DeLorme, NAVTEQ, TomTom, MapmyIndia',
-          maxZoom: 19,
-        };
-      case 'VOYAGER':
-        return {
-          url: 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
-          attribution:
-            '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, Tiles style by Humanitarian OpenStreetMap Team',
-          maxZoom: 19,
-        };
-      case 'OSM':
-      default:
-        return {
-          url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-          attribution:
-            '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-          maxZoom: 19,
-        };
+  // Smooth follow selected user (throttled to 1.5s to keep Google Maps rendering at 60fps)
+  const lastPanTimeRef = useRef<number>(0);
+  useEffect(() => {
+    if (!mapRef.current || !selectedUserId || !isLiveTracking) return;
+
+    const now = Date.now();
+    if (now - lastPanTimeRef.current < 1500) return;
+
+    const animPos = animatedCoords[selectedUserId];
+    if (animPos) {
+      lastPanTimeRef.current = now;
+      mapRef.current.panTo({ lat: animPos.lat, lng: animPos.lng });
+    } else {
+      const user = users.find((u) => u.user_id === selectedUserId);
+      if (user && user.latitude && user.longitude) {
+        lastPanTimeRef.current = now;
+        mapRef.current.panTo({ lat: user.latitude, lng: user.longitude });
+      }
     }
-  }, [tileMode]);
+  }, [selectedUserId, isLiveTracking, animatedCoords, users]);
+
+  // Map options based on mode - optimized to eliminate box-by-box artifacts on zoom
+  const mapOptions = useMemo<google.maps.MapOptions>(() => getStandardMapOptions(mapMode), [mapMode]);
+
+  const startPinIcon = useMemo(() => (isLoaded ? getStartBadgeIcon() : undefined), [isLoaded]);
+  const currentPinIcon = useMemo(() => (isLoaded ? getCurrentBadgeIcon() : undefined), [isLoaded]);
+  const myLocationIcon = useMemo(() => (isLoaded ? getMyCurrentLocationIcon() : undefined), [isLoaded]);
+
+  if (loadError) {
+    return (
+      <div className="w-full h-full min-h-[500px] bg-slate-950 border border-red-800/40 rounded-xl flex flex-col items-center justify-center p-6 text-center">
+        <AlertCircle className="w-10 h-10 text-red-400 mb-3 animate-pulse" />
+        <h3 className="text-base font-bold text-white mb-1">Failed to load Google Maps</h3>
+        <p className="text-xs text-slate-400 max-w-md">
+          Please check your API key or network connection. (Error: {loadError.message})
+        </p>
+      </div>
+    );
+  }
+
+  if (!isLoaded) {
+    return (
+      <div className="w-full h-full min-h-[500px] bg-slate-950 border border-slate-800 rounded-xl flex flex-col items-center justify-center p-6 text-center">
+        <Loader2 className="w-8 h-8 text-blue-500 animate-spin mb-3" />
+        <span className="text-sm font-semibold text-slate-300">Loading Google Maps Command Center...</span>
+      </div>
+    );
+  }
 
   return (
-    <div className={`relative w-full h-full min-h-[500px] ${isFullscreen ? 'fixed inset-0 z-[2000]' : ''}`}>
-      <MapContainer
+    <div
+      className={`relative w-full h-full min-h-[500px] overflow-hidden ${
+        isFullscreen ? 'fixed inset-0 z-[2000]' : ''
+      }`}
+      style={{ backgroundColor: mapMode === 'DARK' ? '#090d16' : '#e5e3df' }}
+    >
+      <GoogleMap
+        mapContainerStyle={{
+          width: '100%',
+          height: '100%',
+          minHeight: '500px',
+          backgroundColor: mapMode === 'DARK' ? '#090d16' : '#e5e3df',
+        }}
         center={defaultCenter}
-        zoom={15}
-        scrollWheelZoom={true}
-        className="w-full h-full z-0 bg-slate-950"
+        zoom={16}
+        options={mapOptions}
+        onLoad={onLoad}
+        onUnmount={onUnmount}
       >
-        <TileLayer
-          key={tileMode}
-          attribution={tileConfig.attribution}
-          url={tileConfig.url}
-          maxZoom={tileConfig.maxZoom}
-        />
+        {/* Real User's Live Device Location (Pulsing Blue Dot + Accuracy Halo) */}
+        {myLocation && (
+          <React.Fragment>
+            <CircleF
+              center={{ lat: myLocation.lat, lng: myLocation.lng }}
+              radius={Math.max(8, myLocation.accuracy)}
+              options={{
+                strokeColor: '#3b82f6',
+                strokeOpacity: 0.7,
+                strokeWeight: 1.5,
+                fillColor: '#3b82f6',
+                fillOpacity: 0.14,
+              }}
+            />
 
-        {/* High-Resolution Reference Labels for Satellite View */}
-        {tileMode === 'SATELLITE' && showLabelsOnSatellite && (
-          <TileLayer
-            attribution=""
-            url="https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"
-            maxZoom={19}
-            opacity={0.85}
-          />
+            {myLocationIcon && (
+              <MarkerF
+                position={{ lat: myLocation.lat, lng: myLocation.lng }}
+                icon={myLocationIcon}
+                zIndex={9999}
+                draggable={true}
+                title="Your Current Location (Drag to calibrate exact spot)"
+                onDragEnd={(e) => {
+                  if (e.latLng) {
+                    const newLat = e.latLng.lat();
+                    const newLng = e.latLng.lng();
+                    setMyLocation({
+                      lat: newLat,
+                      lng: newLng,
+                      accuracy: 5,
+                      speed: 0,
+                    });
+                  }
+                }}
+                onClick={() => setShowMyLocPopup(true)}
+              />
+            )}
+
+            {showMyLocPopup && (
+              <InfoWindowF
+                position={{ lat: myLocation.lat, lng: myLocation.lng }}
+                onCloseClick={() => setShowMyLocPopup(false)}
+                options={{ pixelOffset: new google.maps.Size(0, -18) }}
+              >
+                <div className="p-2.5 min-w-[230px] text-xs bg-slate-900 text-slate-100 rounded-lg border border-slate-700 shadow-xl font-sans">
+                  <div className="font-bold text-sm text-blue-400 flex items-center justify-between gap-1.5 mb-1.5 pb-1 border-b border-slate-800">
+                    <span className="flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-ping"></span>
+                      <span>Your Physical Location</span>
+                    </span>
+                    <span className="text-[10px] font-mono bg-blue-500/20 text-blue-300 px-1.5 py-0.5 rounded border border-blue-500/30">
+                      LIVE FIX
+                    </span>
+                  </div>
+                  <div className="space-y-1 font-mono text-[11px] text-slate-300">
+                    <div className="flex justify-between">
+                      <span className="text-slate-400 font-sans">Latitude:</span>
+                      <span className="text-white font-bold">{myLocation.lat.toFixed(6)}°</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400 font-sans">Longitude:</span>
+                      <span className="text-white font-bold">{myLocation.lng.toFixed(6)}°</span>
+                    </div>
+                    <div className="text-emerald-400 font-sans text-[11px] pt-1 border-t border-slate-800 flex justify-between">
+                      <span>GPS Accuracy:</span>
+                      <span className="font-bold font-mono">±{Math.round(myLocation.accuracy)}m</span>
+                    </div>
+                    <div className="pt-2 border-t border-slate-800">
+                      <p className="text-[10px] text-slate-400 font-sans leading-tight">
+                        🎯 <strong>Tip:</strong> Drag this blue marker to your exact doorstep or building to pinpoint location.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </InfoWindowF>
+            )}
+          </React.Fragment>
         )}
-
-        {/* High-Resolution Reference Labels for Dark Tactical View */}
-        {tileMode === 'DARK' && showLabelsOnSatellite && (
-          <TileLayer
-            attribution=""
-            url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
-            maxZoom={19}
-            opacity={0.9}
-          />
-        )}
-
-        {/* Dynamic Center & Live Tracking Controller */}
-        <MapController
-          selectedUserId={selectedUserId}
-          isLiveTracking={isLiveTracking}
-          animatedCoords={animatedCoords}
-          users={users}
-        />
 
         {/* Circular Geofences */}
         {geofences.map((geo) => (
           <GeofenceOverlay key={geo.id} geofence={geo} />
         ))}
 
-        {/* Breadcrumb Route Polylines with START and CURRENT Badges */}
+        {/* Route History Breadcrumbs */}
         {showRoute &&
           Array.from(historyMap.entries()).map(([userId, history]) => {
             if (!history || history.length < 2) return null;
             const isSelected = selectedUserId === userId || (!selectedUserId && users.length === 1);
-            const positions = history.map((h) => [h.latitude, h.longitude] as [number, number]);
+            const path = history.map((h) => ({ lat: h.latitude, lng: h.longitude }));
+
+            const startPoint = history[0];
+            const endPoint = history[history.length - 1];
 
             return (
               <React.Fragment key={`route-${userId}`}>
-                {/* Thick Vibrant Polyline Route Trail */}
-                <Polyline
-                  positions={positions}
-                  pathOptions={{
-                    color: isSelected ? '#2563eb' : '#64748b',
-                    weight: isSelected ? 5 : 3,
-                    opacity: isSelected ? 0.95 : 0.45,
-                    lineCap: 'round',
-                    lineJoin: 'round',
+                <PolylineF
+                  path={path}
+                  options={{
+                    strokeColor: isSelected ? '#2563eb' : '#64748b',
+                    strokeOpacity: isSelected ? 0.95 : 0.45,
+                    strokeWeight: isSelected ? 5 : 3,
+                    geodesic: true,
                   }}
                 />
 
                 {/* START Pin Badge */}
-                {isSelected && (
-                  <Marker position={positions[0]} icon={startPinIcon}>
-                    <Popup className="custom-leaflet-popup">
-                      <div className="p-1 text-xs font-mono text-slate-100">
-                        <strong className="text-emerald-400 font-sans block text-xs">Patrol Origin (START)</strong>
-                        <div className="text-[11px] text-slate-300 mt-1">User: <span className="font-bold text-white">{userId}</span></div>
-                        <div className="text-[10px] text-slate-400">Time: {history[0].timestamp ? new Date(history[0].timestamp).toLocaleTimeString() : 'Origin'}</div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">Coords: {positions[0][0].toFixed(5)}, {positions[0][1].toFixed(5)}</div>
-                      </div>
-                    </Popup>
-                  </Marker>
+                {isSelected && startPinIcon && (
+                  <MarkerF
+                    position={path[0]}
+                    icon={startPinIcon}
+                    onClick={() => setActivePinPopup({ type: 'start', userId, point: startPoint })}
+                  />
                 )}
 
                 {/* CURRENT Pin Badge */}
-                {isSelected && (
-                  <Marker position={positions[positions.length - 1]} icon={currentPinIcon}>
-                    <Popup className="custom-leaflet-popup">
-                      <div className="p-1 text-xs font-mono text-slate-100">
-                        <strong className="text-blue-400 font-sans block text-xs">Latest Fix (CURRENT)</strong>
-                        <div className="text-[11px] text-slate-300 mt-1">User: <span className="font-bold text-white">{userId}</span></div>
-                        <div className="text-[10px] text-slate-400">Speed: {history[history.length - 1].speed} km/h</div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">Coords: {positions[positions.length - 1][0].toFixed(5)}, {positions[positions.length - 1][1].toFixed(5)}</div>
-                      </div>
-                    </Popup>
-                  </Marker>
+                {isSelected && currentPinIcon && (
+                  <MarkerF
+                    position={path[path.length - 1]}
+                    icon={currentPinIcon}
+                    onClick={() => setActivePinPopup({ type: 'current', userId, point: endPoint })}
+                  />
                 )}
               </React.Fragment>
             );
           })}
+
+        {/* START / CURRENT InfoWindow */}
+        {activePinPopup && (
+          <InfoWindowF
+            position={{ lat: activePinPopup.point.latitude, lng: activePinPopup.point.longitude }}
+            onCloseClick={() => setActivePinPopup(null)}
+            options={{ pixelOffset: new google.maps.Size(0, -20) }}
+          >
+            <div className="p-2 min-w-[200px] text-xs font-mono text-slate-100 bg-slate-900 rounded-lg border border-slate-700 shadow-xl">
+              <strong
+                className={`font-sans block text-xs ${
+                  activePinPopup.type === 'start' ? 'text-emerald-400' : 'text-blue-400'
+                }`}
+              >
+                {activePinPopup.type === 'start' ? 'Patrol Origin (START)' : 'Latest Fix (CURRENT)'}
+              </strong>
+              <div className="text-[11px] text-slate-300 mt-1">
+                User: <span className="font-bold text-white">{activePinPopup.userId}</span>
+              </div>
+              {activePinPopup.point.speed !== undefined && (
+                <div className="text-[10px] text-slate-400">Speed: {activePinPopup.point.speed} km/h</div>
+              )}
+              <div className="text-[10px] text-slate-400">
+                Time:{' '}
+                {activePinPopup.point.timestamp
+                  ? new Date(activePinPopup.point.timestamp).toLocaleTimeString()
+                  : 'N/A'}
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                Coords: {activePinPopup.point.latitude.toFixed(5)}, {activePinPopup.point.longitude.toFixed(5)}
+              </div>
+            </div>
+          </InfoWindowF>
+        )}
 
         {/* Accuracy Circles around users */}
         {users.map((user) => {
@@ -252,25 +439,38 @@ export const LiveMap: React.FC<LiveMapProps> = ({
           const lng = animPos ? animPos.lng : user.longitude;
           const accuracy = user.accuracy || 5;
 
-          // Don't draw accuracy circle for offline users, invalid coordinates, or absurd accuracy
-          if (typeof lat !== 'number' || typeof lng !== 'number' || isNaN(lat) || isNaN(lng) || user.status === 'offline' || accuracy > 100) return null;
+          if (
+            typeof lat !== 'number' ||
+            typeof lng !== 'number' ||
+            isNaN(lat) ||
+            isNaN(lng) ||
+            user.status === 'offline' ||
+            accuracy > 100
+          )
+            return null;
 
           return (
-            <Circle
+            <CircleF
               key={`accuracy-${user.user_id}`}
-              center={[lat, lng]}
+              center={{ lat, lng }}
               radius={accuracy}
-              pathOptions={{
-                color: user.user_id === selectedUserId ? '#3b82f6' : '#10b981',
+              options={{
+                strokeColor: user.user_id === selectedUserId ? '#3b82f6' : '#10b981',
+                strokeOpacity: 0.8,
+                strokeWeight: 1,
                 fillColor: user.user_id === selectedUserId ? '#3b82f6' : '#10b981',
                 fillOpacity: 0.08,
-                weight: 1,
               }}
             />
           );
         })}
 
-        {/* Live Moving User Markers */}
+        {/* Geofence Perimeter Boundaries */}
+        {geofences.map((geo) => (
+          <GeofenceOverlay key={geo.id} geofence={geo} />
+        ))}
+
+        {/* Live User Markers */}
         {users.map((user) => (
           <UserMarker
             key={user.user_id}
@@ -280,85 +480,93 @@ export const LiveMap: React.FC<LiveMapProps> = ({
             onSelect={onSelectUser}
           />
         ))}
-      </MapContainer>
-
-      {/* Floating Bottom-Right Controls: Multi-Layer Satellite Switcher & Fullscreen */}
-      <div className="absolute bottom-6 right-6 z-[1000] flex flex-col items-end space-y-2">
-        {tileMode === 'SATELLITE' && (
-          <button
-            onClick={() => setShowLabelsOnSatellite((l) => !l)}
-            className={`px-2.5 py-1 text-[11px] font-bold rounded-lg backdrop-blur border transition shadow flex items-center space-x-1.5 ${
-              showLabelsOnSatellite
-                ? 'bg-blue-600/90 border-blue-400 text-white'
-                : 'bg-slate-900/90 border-slate-700 text-slate-300 hover:text-white'
-            }`}
-          >
-            <span>🏷️ {showLabelsOnSatellite ? 'Labels: ON' : 'Labels: OFF'}</span>
-          </button>
+        {/* Search Result Drop Pin Marker (Official Google Red Pin) */}
+        {searchPin && (
+          <MarkerF
+            position={{ lat: searchPin.lat, lng: searchPin.lng }}
+            icon={getGoogleRedPinIcon()}
+            title={searchPin.name}
+            zIndex={999}
+          />
         )}
+      </GoogleMap>
 
-        <div className="flex items-center space-x-1.5 bg-slate-900/95 backdrop-blur-md border border-slate-800 p-1.5 rounded-xl shadow-2xl">
-          <div className="flex items-center space-x-1">
-            <button
-              onClick={() => setTileMode('SATELLITE')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 transition ${
-                tileMode === 'SATELLITE'
-                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/40'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-              }`}
-              title="Real-Time High-Resolution Satellite World Imagery"
-            >
-              <span>🛰️ Satellite</span>
-            </button>
+      {/* Floating Google Maps Mobile Search Pill (Google 'G' branding + Quick Action Chips) */}
+      <GoogleMobileSearchPill
+        placeholder="Search Google Maps or pinpoint area..."
+        onSelectPlace={(lat, lng, name) => {
+          setSearchPin({ lat, lng, name });
+          if (mapRef.current) {
+            mapRef.current.panTo({ lat, lng });
+            mapRef.current.setZoom(16);
+          }
+        }}
+        quickChips={[
+          ...(myLocation
+            ? [
+                {
+                  label: 'My Location',
+                  icon: '📍',
+                  onClick: () => locateMe(),
+                },
+              ]
+            : []),
+          ...(geofences.length > 0
+            ? [
+                {
+                  label: `${geofences.length} Geofence${geofences.length > 1 ? 's' : ''}`,
+                  icon: '🛡️',
+                  onClick: () => {
+                    const firstGeo = geofences[0];
+                    const lat = Number(firstGeo.center_latitude ?? (firstGeo as any).latitude);
+                    const lng = Number(firstGeo.center_longitude ?? (firstGeo as any).longitude);
+                    if (mapRef.current && lat && lng) {
+                      mapRef.current.panTo({ lat, lng });
+                      mapRef.current.setZoom(16);
+                    }
+                  },
+                },
+              ]
+            : []),
+          ...(users.length > 0
+            ? [
+                {
+                  label: `${users.length} Active Unit${users.length > 1 ? 's' : ''}`,
+                  icon: '👤',
+                  onClick: () => {
+                    const firstUser = users[0];
+                    if (mapRef.current && firstUser?.latitude && firstUser?.longitude) {
+                      mapRef.current.panTo({ lat: firstUser.latitude, lng: firstUser.longitude });
+                      mapRef.current.setZoom(16);
+                    }
+                  },
+                },
+              ]
+            : []),
+        ]}
+      />
 
-            <button
-              onClick={() => setTileMode('DARK')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 transition ${
-                tileMode === 'DARK'
-                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/40'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-              }`}
-              title="Tactical Dark Base Map"
-            >
-              <span>🛡️ Dark</span>
-            </button>
+      {/* Floating Google Maps Mobile Phone Controls (Layers, Compass, Locate Me, Zoom, Fullscreen) */}
+      <GoogleMobileControls
+        mapRef={mapRef}
+        mapMode={mapMode}
+        onMapModeChange={(mode) => setMapMode(mode as GoogleMapMode)}
+        onLocateMe={locateMe}
+        isLocating={isLocating}
+        hasLocation={!!myLocation}
+        accuracyMeters={myLocation?.accuracy}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={() => setIsFullscreen((f) => !f)}
+        className="top-4 right-4"
+      />
 
-            <button
-              onClick={() => setTileMode('OSM')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 transition ${
-                tileMode === 'OSM'
-                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/40'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-              }`}
-              title="Standard OpenStreetMap Vector Layer"
-            >
-              <span>🗺️ OSM</span>
-            </button>
-
-            <button
-              onClick={() => setTileMode('VOYAGER')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg flex items-center space-x-1.5 transition ${
-                tileMode === 'VOYAGER'
-                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/40'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-              }`}
-              title="Street Navigation Carto Voyager Layer"
-            >
-              <span>🧭 Street</span>
-            </button>
-          </div>
-
-          <div className="h-5 w-px bg-slate-800 mx-1"></div>
-
-          <button
-            onClick={() => setIsFullscreen((f) => !f)}
-            className="p-1.5 text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition"
-            title="Toggle Fullscreen Map"
-          >
-            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-          </button>
+      {/* Location Error Toast */}
+      {locError && (
+        <div className="absolute top-20 right-4 z-[1000] bg-rose-950/95 backdrop-blur-md border border-rose-600/70 p-2.5 rounded-xl shadow-2xl text-xs text-rose-200 max-w-xs flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          <div className="text-[11px] leading-tight">{locError}</div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

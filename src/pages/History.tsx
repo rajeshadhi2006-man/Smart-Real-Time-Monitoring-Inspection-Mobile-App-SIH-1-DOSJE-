@@ -12,36 +12,25 @@ import {
   MapPin,
 } from 'lucide-react';
 import { useMonitoring } from '../context/MonitoringContext';
-import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap } from 'react-leaflet';
-import L from 'leaflet';
 import { useSearchParams } from 'react-router-dom';
 import { locationsApi } from '../api/locations';
-
-
-const startIcon = L.divIcon({
-  html: `<div style="background:#10b981; color:white; font-size:10px; font-weight:bold; padding:3px 6px; border-radius:12px; border:2px solid white; box-shadow:0 2px 6px rgba(0,0,0,0.4); text-align:center;">START</div>`,
-  className: 'custom-pin-start',
-  iconSize: [48, 20],
-  iconAnchor: [24, 10],
-});
-
-const endIcon = L.divIcon({
-  html: `<div style="background:#3b82f6; color:white; font-size:10px; font-weight:bold; padding:3px 6px; border-radius:12px; border:2px solid white; box-shadow:0 2px 6px rgba(0,0,0,0.4); text-align:center;">CURRENT</div>`,
-  className: 'custom-pin-end',
-  iconSize: [58, 20],
-  iconAnchor: [29, 10],
-});
-
-// Helper component to auto pan map to latest route point
-const MapAutoRecenter: React.FC<{ coords: [number, number] | null }> = ({ coords }) => {
-  const map = useMap();
-  React.useEffect(() => {
-    if (coords) {
-      map.panTo(coords, { animate: true });
-    }
-  }, [coords, map]);
-  return null;
-};
+import {
+  GoogleMap,
+  useJsApiLoader,
+  PolylineF,
+  MarkerF,
+  InfoWindowF,
+} from '@react-google-maps/api';
+import {
+  GOOGLE_MAPS_API_KEY,
+  MAPS_LIBRARIES,
+  DARK_MAP_STYLE,
+  getStartBadgeIcon,
+  getCurrentBadgeIcon,
+  getStandardMapOptions,
+} from '../config/maps';
+import { Loader2 } from 'lucide-react';
+import { GoogleMobileControls } from '../components/map/GoogleMobileMapOverlay';
 
 function calculateTotalDistanceKm(points: { latitude: number; longitude: number }[]): number {
   if (points.length < 2) return 0;
@@ -69,6 +58,36 @@ export const History: React.FC = () => {
   const urlUserId = searchParams.get('userId');
 
   const { users, routeHistory } = useMonitoring();
+
+  const { isLoaded, loadError } = useJsApiLoader({
+    id: 'google-map-script',
+    googleMapsApiKey: GOOGLE_MAPS_API_KEY,
+    libraries: MAPS_LIBRARIES,
+  });
+
+  const mapRef = React.useRef<google.maps.Map | null>(null);
+  const [mapMode, setMapMode] = useState<'roadmap' | 'satellite' | 'terrain' | 'dark'>('roadmap');
+  const [isLocating, setIsLocating] = useState(false);
+  const [myGpsLoc, setMyGpsLoc] = useState<{ lat: number; lng: number } | null>(null);
+
+  const locateMe = () => {
+    if ('geolocation' in navigator) {
+      setIsLocating(true);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setIsLocating(false);
+          setMyGpsLoc({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+          mapRef.current?.panTo({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+          mapRef.current?.setZoom(16);
+        },
+        () => setIsLocating(false),
+        { enableHighAccuracy: true }
+      );
+    }
+  };
+
+  const [showStartPopup, setShowStartPopup] = useState(false);
+  const [showEndPopup, setShowEndPopup] = useState(false);
 
   // Priority default to online officer or user with active telemetry
   const firstActiveOfficer = users.find((u) => u.status === 'ACTIVE' || Boolean(u.current_location)) || users[0];
@@ -252,69 +271,122 @@ export const History: React.FC = () => {
       {/* Route Visualizer Map */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xl h-[520px] relative">
-          <MapContainer
-            center={defaultCenter}
-            zoom={16}
-            style={{ width: '100%', height: '100%' }}
-            attributionControl={true}
-          >
-            <TileLayer
-              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          {isLoaded ? (
+            <GoogleMap
+              mapContainerStyle={{
+                width: '100%',
+                height: '100%',
+                backgroundColor: mapMode === 'dark' ? '#090d16' : '#e5e3df',
+              }}
+              center={{ lat: defaultCenter[0], lng: defaultCenter[1] }}
+              zoom={16}
+              options={getStandardMapOptions(mapMode)}
+              onLoad={(m) => {
+                mapRef.current = m;
+              }}
+              onUnmount={() => {
+                mapRef.current = null;
+              }}
+            >
+              {/* Polyline Route Trail */}
+              {polylineCoords.length > 1 && (
+                <PolylineF
+                  path={polylineCoords.map((pt) => ({ lat: pt[0], lng: pt[1] }))}
+                  options={{
+                    strokeColor: '#2563eb',
+                    strokeWeight: 5,
+                    strokeOpacity: 0.9,
+                    geodesic: true,
+                  }}
+                />
+              )}
+
+              {/* Start Pin (Origin) */}
+              {polylineCoords.length > 1 && (
+                <>
+                  <MarkerF
+                    position={{ lat: polylineCoords[0][0], lng: polylineCoords[0][1] }}
+                    icon={getStartBadgeIcon()}
+                    onClick={() => setShowStartPopup(true)}
+                  />
+                  {showStartPopup && (
+                    <InfoWindowF
+                      position={{ lat: polylineCoords[0][0], lng: polylineCoords[0][1] }}
+                      onCloseClick={() => setShowStartPopup(false)}
+                      options={{ pixelOffset: new google.maps.Size(0, -18) }}
+                    >
+                      <div className="text-xs space-y-1 bg-slate-900 text-slate-100 p-2 rounded-lg border border-slate-700 shadow-xl">
+                        <span className="font-bold text-emerald-400 block">Patrol Route Origin (START)</span>
+                        <span>Time: {routePoints[0]?.timestamp}</span>
+                        <div>Lat/Lng: {polylineCoords[0][0].toFixed(5)}, {polylineCoords[0][1].toFixed(5)}</div>
+                      </div>
+                    </InfoWindowF>
+                  )}
+                </>
+              )}
+
+              {/* End / Current Pin */}
+              {polylineCoords.length >= 1 && (
+                <>
+                  <MarkerF
+                    position={{
+                      lat: polylineCoords[polylineCoords.length - 1][0],
+                      lng: polylineCoords[polylineCoords.length - 1][1],
+                    }}
+                    icon={getCurrentBadgeIcon()}
+                    onClick={() => setShowEndPopup(true)}
+                  />
+                  {showEndPopup && (
+                    <InfoWindowF
+                      position={{
+                        lat: polylineCoords[polylineCoords.length - 1][0],
+                        lng: polylineCoords[polylineCoords.length - 1][1],
+                      }}
+                      onCloseClick={() => setShowEndPopup(false)}
+                      options={{ pixelOffset: new google.maps.Size(0, -18) }}
+                    >
+                      <div className="text-xs space-y-1 bg-slate-900 text-slate-100 p-2 rounded-lg border border-slate-700 shadow-xl">
+                        <span className="font-bold text-blue-400 block">Latest Real-Time GNSS Fix</span>
+                        <div>Officer: {selectedUser?.full_name || activeUserId}</div>
+                        <span>Time: {routePoints[routePoints.length - 1]?.timestamp}</span>
+                        <div>
+                          Lat/Lng: {polylineCoords[polylineCoords.length - 1][0].toFixed(5)},{' '}
+                          {polylineCoords[polylineCoords.length - 1][1].toFixed(5)}
+                        </div>
+                        <div>Speed: {routePoints[routePoints.length - 1]?.speed || 0} km/h</div>
+                      </div>
+                    </InfoWindowF>
+                  )}
+                </>
+              )}
+            </GoogleMap>
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center bg-slate-950 text-slate-400 text-xs">
+              <Loader2 className="w-6 h-6 animate-spin text-blue-500 mb-2" />
+              <span>Loading Google Maps Route...</span>
+            </div>
+          )}
+
+          {/* Floating Google Maps Mobile Controls (Layers, Compass, Locate Me, Zoom) */}
+          {isLoaded && (
+            <GoogleMobileControls
+              mapRef={mapRef}
+              mapMode={mapMode}
+              onMapModeChange={(m) => setMapMode(m as any)}
+              onLocateMe={locateMe}
+              isLocating={isLocating}
+              hasLocation={!!myGpsLoc}
+              className="top-4 right-4"
             />
-
-            <MapAutoRecenter coords={polylineCoords[polylineCoords.length - 1] || null} />
-
-            {/* Polyline Route Trail */}
-            {polylineCoords.length > 1 && (
-              <Polyline
-                positions={polylineCoords}
-                pathOptions={{
-                  color: '#2563eb',
-                  weight: 5,
-                  opacity: 0.9,
-                  lineCap: 'round',
-                  lineJoin: 'round',
-                }}
-              />
-            )}
-
-            {/* Start Pin (Origin) */}
-            {polylineCoords.length > 1 && (
-              <Marker position={polylineCoords[0]} icon={startIcon}>
-                <Popup>
-                  <div className="text-xs space-y-1">
-                    <span className="font-bold text-emerald-400 block">Patrol Route Origin (START)</span>
-                    <span>Time: {routePoints[0]?.timestamp}</span>
-                    <div>Lat/Lng: {polylineCoords[0][0].toFixed(5)}, {polylineCoords[0][1].toFixed(5)}</div>
-                  </div>
-                </Popup>
-              </Marker>
-            )}
-
-            {/* End / Current Pin */}
-            {polylineCoords.length >= 1 && (
-              <Marker position={polylineCoords[polylineCoords.length - 1]} icon={endIcon}>
-                <Popup>
-                  <div className="text-xs space-y-1">
-                    <span className="font-bold text-blue-400 block">Latest Real-Time GNSS Fix</span>
-                    <div>Officer: {selectedUser?.full_name || activeUserId}</div>
-                    <span>Time: {routePoints[routePoints.length - 1]?.timestamp}</span>
-                    <div>Lat/Lng: {polylineCoords[polylineCoords.length - 1][0].toFixed(5)}, {polylineCoords[polylineCoords.length - 1][1].toFixed(5)}</div>
-                    <div>Speed: {routePoints[routePoints.length - 1]?.speed || 0} km/h</div>
-                  </div>
-                </Popup>
-              </Marker>
-            )}
-          </MapContainer>
+          )}
 
           {routePoints.length === 0 && (
-            <div className="absolute inset-0 z-[1000] bg-slate-950/70 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
+            <div className="absolute inset-0 z-[10] bg-slate-950/70 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
               <Radio className="w-10 h-10 text-blue-400 animate-pulse mb-3" />
               <h3 className="text-sm font-bold text-white mb-1">Awaiting GNSS Route Telemetry</h3>
               <p className="text-xs text-slate-400 max-w-md">
                 Allow location access in your browser or connect a mobile transmitter. As your device
-                moves, real satellite breadcrumbs will appear automatically on this OpenStreetMap view.
+                moves, real satellite breadcrumbs will appear automatically on this Google Maps view.
               </p>
             </div>
           )}

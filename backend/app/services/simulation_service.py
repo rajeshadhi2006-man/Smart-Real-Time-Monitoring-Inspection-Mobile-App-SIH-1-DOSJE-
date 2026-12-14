@@ -8,6 +8,8 @@ from ..database import query_all, execute_commit
 from ..websocket.connection_manager import manager
 from .geofence_service import check_geofence
 from .verification_fusion import fusion_engine
+from .email_service import trigger_geofence_breach_email
+
 
 class SimulationService:
     def __init__(self):
@@ -102,6 +104,20 @@ class SimulationService:
                         "is_simulated": True
                     }
                 })
+                try:
+                    await trigger_geofence_breach_email(
+                        person_name=u["name"],
+                        person_id=u["officer_id"],
+                        department="Simulated Field Division",
+                        geofence_name=primary_geo["name"],
+                        distance_meters=abs(check["delta_meters"]),
+                        latitude=curr_lat,
+                        longitude=curr_lng,
+                        timestamp_str=now_str
+                    )
+                except Exception as sim_err:
+                    print(f"[SIMULATION SMTP NOTICE] {sim_err}")
+
 
             # Record location update
             execute_commit(

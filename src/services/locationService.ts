@@ -46,53 +46,81 @@ class LocationService {
 
     this.stopBrowserTracking();
 
-    const options: PositionOptions = {
-      enableHighAccuracy: true,
-      timeout: 12000,
-      maximumAge: 0,
+    const handleSuccess = async (pos: GeolocationPosition) => {
+      const speedKmh = pos.coords.speed !== null ? Math.round(pos.coords.speed * 3.6 * 10) / 10 : 0;
+      const headingDeg = pos.coords.heading !== null && !isNaN(pos.coords.heading) ? pos.coords.heading : 0;
+
+      const locPayload: LocationObject = {
+        user_id: userId,
+        latitude: parseFloat(pos.coords.latitude.toFixed(6)),
+        longitude: parseFloat(pos.coords.longitude.toFixed(6)),
+        accuracy: parseFloat(pos.coords.accuracy.toFixed(1)),
+        speed: speedKmh,
+        heading: Math.round(headingDeg),
+        timestamp: new Date(pos.timestamp).toISOString(),
+        status: 'online',
+      };
+
+      try {
+        await apiUpdateLocation(locPayload);
+        onSuccess(locPayload);
+      } catch (err: any) {
+        console.warn('[LocationService] Failed to send browser GPS to backend:', err);
+        onSuccess(locPayload);
+      }
     };
 
-    this.watchId = navigator.geolocation.watchPosition(
-      async (pos) => {
-        const speedKmh = pos.coords.speed !== null ? Math.round(pos.coords.speed * 3.6 * 10) / 10 : 0;
-        const headingDeg = pos.coords.heading !== null && !isNaN(pos.coords.heading) ? pos.coords.heading : 0;
-
-        const locPayload: LocationObject = {
-          user_id: userId,
-          latitude: parseFloat(pos.coords.latitude.toFixed(6)),
-          longitude: parseFloat(pos.coords.longitude.toFixed(6)),
-          accuracy: parseFloat(pos.coords.accuracy.toFixed(1)),
-          speed: speedKmh,
-          heading: Math.round(headingDeg),
-          timestamp: new Date(pos.timestamp).toISOString(),
-          status: 'online',
-        };
-
-        try {
-          // Push directly to FastAPI backend
-          await apiUpdateLocation(locPayload);
-          onSuccess(locPayload);
-        } catch (err: any) {
-          console.warn('[LocationService] Failed to send browser GPS to backend:', err);
-          onSuccess(locPayload); // Still provide local feedback
+    const startWatcher = (highAccuracy: boolean) => {
+      this.watchId = navigator.geolocation.watchPosition(
+        handleSuccess,
+        (err) => {
+          if (highAccuracy && (err.code === err.TIMEOUT || err.code === err.POSITION_UNAVAILABLE)) {
+            console.warn('[LocationService] High-accuracy watcher timed out, falling back to standard network positioning');
+            startWatcher(false);
+            return;
+          }
+          let message = 'An unknown GPS error occurred.';
+          switch (err.code) {
+            case err.PERMISSION_DENIED:
+              message = 'GPS permission denied. Please allow location access in your browser address bar.';
+              break;
+            case err.POSITION_UNAVAILABLE:
+              message = 'GPS signal unavailable. Ensure device location services are enabled.';
+              break;
+            case err.TIMEOUT:
+              message = 'GPS acquisition timed out. Re-acquiring satellite fix...';
+              break;
+          }
+          onError(message);
+        },
+        {
+          enableHighAccuracy: highAccuracy,
+          timeout: highAccuracy ? 10000 : 20000,
+          maximumAge: 1000,
         }
+      );
+    };
+
+    // Immediate first fix
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        handleSuccess(pos);
+        startWatcher(true);
       },
-      (err) => {
-        let message = 'An unknown GPS error occurred.';
-        switch (err.code) {
-          case err.PERMISSION_DENIED:
-            message = 'GPS permission denied. Please allow location access in your browser.';
-            break;
-          case err.POSITION_UNAVAILABLE:
-            message = 'GPS signal unavailable. Ensure device location services are enabled.';
-            break;
-          case err.TIMEOUT:
-            message = 'GPS acquisition timed out. Re-acquiring satellite fix...';
-            break;
-        }
-        onError(message);
+      () => {
+        // Fallback immediate fix
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            handleSuccess(pos);
+            startWatcher(false);
+          },
+          (err) => {
+            startWatcher(false);
+          },
+          { enableHighAccuracy: false, timeout: 10000 }
+        );
       },
-      options
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
     );
   }
 
