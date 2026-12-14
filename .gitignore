@@ -57,6 +57,7 @@ app.*.map.json
 
 # Large weights exceeding GitHub 100MB limit
 *.onnx
+!backend/models/w600k_mbf.onnx
 *.ckpt
 
 # Node & Frontend dependencies

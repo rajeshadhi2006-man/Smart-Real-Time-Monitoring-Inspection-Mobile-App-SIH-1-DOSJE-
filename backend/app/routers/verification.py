@@ -182,7 +182,7 @@ def _get_voice_profile(user_id: str) -> Optional[Dict[str, Any]]:
         if _voice_profiles_cache:
             return next(iter(_voice_profiles_cache.values()))
 
-    # 3. Supabase lookup from voice_profiles table
+    # 3. Supabase lookup from voice_profiles table (or verification_records fallback)
     if supabase_db.client:
         try:
             res = supabase_db.client.table("voice_profiles").select("*").or_(
@@ -195,6 +195,26 @@ def _get_voice_profile(user_id: str) -> Optional[Dict[str, Any]]:
                 return record
         except Exception as e:
             logger.debug(f"voice_profiles Supabase lookup skipped: {e}")
+
+        # Fallback to shared `verification_records` table in existing Supabase DB
+        try:
+            res = (
+                supabase_db.client.table("verification_records")
+                .select("*")
+                .or_(f"user_id.eq.{user_id},officer_id.eq.{user_id}")
+                .eq("verification_type", "VOICE")
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+            if res.data and len(res.data) > 0:
+                meta = res.data[0].get("metadata") or {}
+                if isinstance(meta, dict) and meta.get("embedding"):
+                    _voice_profiles_cache[user_id] = meta
+                    _save_voice_profiles_cache(_voice_profiles_cache)
+                    return meta
+        except Exception as e:
+            logger.debug(f"verification_records voice lookup skipped: {e}")
 
     return None
 
@@ -337,13 +357,30 @@ def enroll_voice(req: VoiceEnrollRequest):
 
     _save_voice_profiles_cache(_voice_profiles_cache)
 
-    # Save to Supabase voice_profiles table if available
+    # Save to Supabase voice_profiles table if available, plus shared verification_records fallback
     if supabase_db.client:
+        saved_to_voice_table = False
         try:
             supabase_db.client.table("voice_profiles").upsert(profile_data, on_conflict="user_id").execute()
+            saved_to_voice_table = True
             logger.info(f"[VOICE ENROLL] Saved profile {profile_id} to Supabase for {req.user_id}")
         except Exception as e:
             logger.debug(f"[VOICE ENROLL] Supabase voice_profiles upsert skipped: {e}")
+
+        if not saved_to_voice_table:
+            try:
+                supabase_db.client.table("verification_records").insert({
+                    "user_id": req.user_id,
+                    "officer_id": req.officer_id or req.user_id,
+                    "verification_type": "VOICE",
+                    "confidence_score": 1.0,
+                    "status": "VERIFIED",
+                    "details": f"Voice profile {profile_id} enrolled",
+                    "metadata": profile_data,
+                }).execute()
+                logger.info(f"[VOICE ENROLL] Persisted voice profile in shared verification_records for {req.user_id}")
+            except Exception as e:
+                logger.debug(f"[VOICE ENROLL] verification_records fallback skipped: {e}")
 
     # Log enrollment
     _log_voice_verification_attempt(

@@ -5,6 +5,11 @@ import { MapView } from './components/MapView';
 import { EnrollInspectionModal } from './components/EnrollInspectionModal';
 import { OfficerLocation, GeofenceZone, AssignmentSubmission } from './types';
 import { supabase } from './supabase';
+
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || 'https://sih-command-backend.onrender.com'
+).replace(/\/+$/, '');
+const WS_BASE_URL = API_BASE_URL.replace(/^http:\/\//, 'ws://').replace(/^https:\/\//, 'wss://');
 import { Sliders, MapPin, Check, RefreshCw, CheckCircle2, X } from 'lucide-react';
 
 // Haversine calculation to determine geodesic distance
@@ -72,7 +77,7 @@ export function App() {
   const fetchGeofence = async () => {
     // 1. Try FastAPI backend
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/geofences');
+      const res = await fetch(`${API_BASE_URL}/api/geofences`);
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -205,7 +210,7 @@ export function App() {
   // Fetch initial/cached evidence submissions
   const fetchSubmissions = async () => {
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/assignments/evidence/all');
+      const res = await fetch(`${API_BASE_URL}/api/assignments/evidence/all`);
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -319,7 +324,7 @@ export function App() {
     // 3. Direct FastAPI WebSocket for instant live notification broadcast
     let ws: WebSocket | null = null;
     try {
-      ws = new WebSocket('ws://127.0.0.1:8000/ws/live');
+      ws = new WebSocket(`${WS_BASE_URL}/ws/live`);
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
@@ -630,7 +635,7 @@ export function App() {
                   src={
                     latestNotification.image_url.startsWith('http')
                       ? latestNotification.image_url
-                      : `http://127.0.0.1:8000${latestNotification.image_url}`
+                      : `${API_BASE_URL}${latestNotification.image_url}`
                   }
                   alt="Evidence"
                   className="w-full h-full object-cover"

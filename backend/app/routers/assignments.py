@@ -103,21 +103,102 @@ class CreateAssignmentRequest(BaseModel):
 @router.get("")
 def list_assignments(user_id: Optional[str] = None):
     """
-    Returns real field inspection assignments from Supabase.
-    If user_id is provided, filters only that user's assignments.
-    Falls back to local cache (no fake defaults injected).
+    Returns real field inspection assignments from the shared Supabase database.
+    Checks `assignments`, `geofence_assignments` + `geofences`, and `inspections` + `projects`.
+    Falls back to local cache if Supabase is unavailable.
     """
-    # 1. Try Supabase
+    combined: List[Dict[str, Any]] = []
+    seen_ids = set()
+
     if supabase_db.client:
+        # 1A. Dedicated `assignments` table (if created)
         try:
             query = supabase_db.client.table("assignments").select("*")
             if user_id:
                 query = query.eq("assigned_user_id", user_id)
             res = query.order("created_at", desc=True).limit(50).execute()
-            if res.data is not None:
-                return res.data
+            if res.data:
+                for row in res.data:
+                    rid = row.get("assignment_id") or row.get("id")
+                    if rid and rid not in seen_ids:
+                        seen_ids.add(rid)
+                        combined.append(row)
         except Exception as e:
             logger.debug(f"Supabase assignments query skipped: {e}")
+
+        # 1B. Shared `geofence_assignments` + `geofences`
+        try:
+            ga_res = supabase_db.client.table("geofence_assignments").select("*, geofences(*)").order("created_at", desc=True).limit(50).execute()
+            if ga_res.data:
+                for row in ga_res.data:
+                    assigned_to = str(row.get("user_id") or row.get("officer_id") or "")
+                    if user_id and assigned_to and assigned_to.lower() != user_id.lower():
+                        continue
+                    geo = row.get("geofences") or {}
+                    rid = str(row.get("id") or "")
+                    if rid and rid not in seen_ids:
+                        seen_ids.add(rid)
+                        combined.append({
+                            "id": rid,
+                            "assignment_id": rid,
+                            "assigned_user_id": assigned_to,
+                            "title": row.get("assignment_name") or geo.get("name") or "Perimeter Assignment",
+                            "geofence_id": row.get("geofence_id") or geo.get("id") or "",
+                            "geofence_name": geo.get("name") or row.get("assignment_name") or "Assigned Perimeter",
+                            "center_latitude": geo.get("center_latitude") or 11.0168,
+                            "center_longitude": geo.get("center_longitude") or 76.9558,
+                            "radius_meters": geo.get("radius_meters") or 200.0,
+                            "status": row.get("status") or "ACTIVE",
+                            "assigned_by": row.get("assigned_by") or "Command Officer",
+                            "created_at": row.get("created_at"),
+                        })
+        except Exception as e:
+            logger.debug(f"Supabase geofence_assignments query skipped: {e}")
+
+        # 1C. Shared `inspections` + `projects`
+        try:
+            proj_map: Dict[str, Dict[str, Any]] = {}
+            p_res = supabase_db.client.table("projects").select("*").execute()
+            if p_res.data:
+                for p in p_res.data:
+                    if p.get("id"):
+                        proj_map[str(p["id"])] = p
+
+            i_res = supabase_db.client.table("inspections").select("*").order("created_at", desc=True).limit(30).execute()
+            if i_res.data:
+                for insp in i_res.data:
+                    iid = str(insp.get("id") or "")
+                    if not iid or iid in seen_ids:
+                        continue
+                    seen_ids.add(iid)
+                    proj = proj_map.get(str(insp.get("project_id") or ""), {})
+                    lat = float(proj.get("latitude") or 0.0)
+                    lng = float(proj.get("longitude") or 0.0)
+                    combined.append({
+                        "id": iid,
+                        "assignment_id": iid,
+                        "assigned_user_id": insp.get("inspector_id") or user_id or "",
+                        "user_name": insp.get("inspector_name") or "Field Inspector",
+                        "title": f"{insp.get('project_name') or 'DoSJE Inspection'} ({insp.get('inspection_code') or ''})",
+                        "description": insp.get("reason") or "On-site compliance verification",
+                        "assigned_location": proj.get("location_address") or insp.get("ngo_institute") or "DoSJE Facility",
+                        "institution_name": insp.get("ngo_institute") or proj.get("ngo_institute") or "DoSJE Center",
+                        "geofence_id": proj.get("geofence_id") or iid,
+                        "geofence_name": insp.get("project_name") or "Inspection Site",
+                        "latitude": lat if lat != 0.0 else 11.0168,
+                        "longitude": lng if lng != 0.0 else 76.9558,
+                        "radius_meters": 250.0,
+                        "status": insp.get("status") or "PENDING",
+                        "priority": insp.get("priority") or "MEDIUM",
+                        "assignment_type": "SURPRISE_INSPECTION" if insp.get("inspection_type") == "SURPRISE" else "NORMAL_INSPECTION",
+                        "is_surprise": insp.get("inspection_type") == "SURPRISE",
+                        "created_at": insp.get("created_at"),
+                    })
+        except Exception as e:
+            logger.debug(f"Supabase inspections/projects query skipped: {e}")
+
+    if combined:
+        return combined
 
     # 2. Local cache fallback (no hardcoded fake data)
     assignments = _load_assignments_cache()

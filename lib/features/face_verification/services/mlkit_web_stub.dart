@@ -32,6 +32,7 @@ class Face {
   final double? leftEyeOpenProbability;
   final double? rightEyeOpenProbability;
   final double? smilingProbability;
+  final int? trackingId;
 
   Face({
     this.boundingBox,
@@ -41,6 +42,7 @@ class Face {
     this.leftEyeOpenProbability,
     this.rightEyeOpenProbability,
     this.smilingProbability,
+    this.trackingId,
   });
 }
 

@@ -7,6 +7,7 @@ import 'providers/app_providers.dart';
 import 'features/auth/login_screen.dart';
 import 'features/shell/main_shell_screen.dart';
 import 'services/offline/offline_sync_service.dart';
+import 'services/supabase_realtime_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,8 +18,9 @@ void main() async {
     debugPrint(details.stack?.toString());
   };
 
-  // Initialize persistent API gateway configuration
+  // Initialize persistent 24/7 Cloud API gateway & Shared Supabase Database
   await AppConfig.init();
+  await SupabaseRealtimeService.ensureInitialized();
 
   // Initialize Sovereign Offline Synchronization Engine
   await OfflineSyncService().initialize();

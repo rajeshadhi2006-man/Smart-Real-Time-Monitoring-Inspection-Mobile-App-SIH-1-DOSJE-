@@ -93,9 +93,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             });
             String target = rawHost.trim();
             if (!target.startsWith('http://') && !target.startsWith('https://')) {
-              target = 'http://$target';
+              target = target.contains('.') && !RegExp(r'^\d{1,3}(\.\d{1,3}){3}').hasMatch(target)
+                  ? 'https://$target'
+                  : 'http://$target';
             }
-            if (!target.contains(':', target.indexOf('://') + 3)) {
+            final hostPart = target.substring(target.indexOf('://') + 3);
+            if (!target.startsWith('https://') &&
+                !hostPart.contains(':') &&
+                (hostPart.startsWith('localhost') ||
+                    hostPart.startsWith('127.') ||
+                    hostPart.startsWith('10.') ||
+                    hostPart.startsWith('192.168.'))) {
               target = '$target:8000';
             }
             if (target.endsWith('/')) target = target.substring(0, target.length - 1);
@@ -150,7 +158,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    "Configure backend IP for phone LAN Wi-Fi or USB tethering:",
+                    "Select 24/7 Cloud Gateway or enter a custom backend URL:",
                     style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8), height: 1.4),
                   ),
                   const SizedBox(height: 12),
@@ -163,18 +171,28 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       ActionChip(
                         backgroundColor: const Color(0xFF132F4C),
                         side: const BorderSide(color: Color(0xFF818CF8)),
-                        label: const Text("🌐 Cloud 5G", style: TextStyle(fontSize: 11, color: Color(0xFFA5B4FC), fontWeight: FontWeight.bold)),
+                        label: const Text("🌐 Cloud 24/7", style: TextStyle(fontSize: 11, color: Color(0xFFA5B4FC), fontWeight: FontWeight.bold)),
                         avatar: const Icon(Icons.cloud_done_rounded, size: 14, color: Color(0xFFA5B4FC)),
                         onPressed: () {
-                          _hostController.text = "https://reg-lucky-hire-retrieve.trycloudflare.com";
+                          _hostController.text = "https://sih-command-backend.onrender.com";
                           runPingTest(_hostController.text);
                         },
                       ),
                       ActionChip(
                         backgroundColor: const Color(0xFF132F4C),
-                        side: const BorderSide(color: Color(0xFF0284C7)),
-                        label: const Text("📱 Wi-Fi LAN", style: TextStyle(fontSize: 11, color: Color(0xFF38BDF8), fontWeight: FontWeight.bold)),
-                        avatar: const Icon(Icons.wifi_rounded, size: 14, color: Color(0xFF38BDF8)),
+                        side: const BorderSide(color: Color(0xFF38BDF8)),
+                        label: const Text("☁️ User Backend", style: TextStyle(fontSize: 11, color: Color(0xFF38BDF8), fontWeight: FontWeight.bold)),
+                        avatar: const Icon(Icons.cloud_queue_rounded, size: 14, color: Color(0xFF38BDF8)),
+                        onPressed: () {
+                          _hostController.text = "https://sih-user-backend.onrender.com";
+                          runPingTest(_hostController.text);
+                        },
+                      ),
+                      ActionChip(
+                        backgroundColor: const Color(0xFF132F4C),
+                        side: const BorderSide(color: Color(0xFF64748B)),
+                        label: const Text("📱 Wi-Fi LAN", style: TextStyle(fontSize: 11, color: Color(0xFFE2E8F0))),
+                        avatar: const Icon(Icons.wifi_rounded, size: 14, color: Color(0xFFCBD5E1)),
                         onPressed: () {
                           _hostController.text = "http://${AppConfig.localLanIp}:8000";
                           runPingTest(_hostController.text);
@@ -233,7 +251,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     decoration: InputDecoration(
                       labelText: "Server URL / Host:Port",
                       labelStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
-                      hintText: "http://10.77.108.231:8000",
+                      hintText: "https://sih-command-backend.onrender.com",
                       hintStyle: const TextStyle(color: Color(0xFF475569)),
                       filled: true,
                       fillColor: const Color(0xFF071324),

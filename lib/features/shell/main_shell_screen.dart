@@ -7,6 +7,7 @@ import '../../providers/app_providers.dart';
 import '../../services/websocket_service.dart';
 import '../../services/api_service.dart';
 import '../../services/location_service.dart';
+import '../../services/supabase_realtime_service.dart';
 import '../home/home_dashboard_screen.dart';
 import '../assignments/assignments_screen.dart';
 import '../map/live_map_screen.dart';
@@ -57,8 +58,45 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _initWebSocket();
+      _initSupabaseRealtime();
       _startLiveGpsTransmission();
     });
+  }
+
+  void _initSupabaseRealtime() {
+    final user = ref.read(authProvider).valueOrNull;
+    final uId = user != null ? (user.user_id.isNotEmpty ? user.user_id : user.officerId) : null;
+
+    SupabaseRealtimeService().subscribeToRealtimeUpdates(
+      onInspectionsChanged: () {
+        if (mounted) {
+          ref.invalidate(inspectionsProvider);
+          ref.invalidate(assignmentsProvider);
+        }
+      },
+      onAssignmentsChanged: () {
+        if (mounted) {
+          ref.invalidate(assignmentsProvider);
+        }
+      },
+      onAlertsChanged: () {
+        if (mounted) {
+          ref.read(alertsProvider.notifier).refresh(userId: uId);
+        }
+      },
+      onVcSessionRequested: (sessionData) {
+        if (mounted) {
+          showDialog(
+            context: context,
+            barrierDismissible: false,
+            builder: (context) => RandomVerificationDialog(sessionData: sessionData),
+          );
+        }
+      },
+    );
+
+    // Initial alerts refresh
+    ref.read(alertsProvider.notifier).refresh(userId: uId);
   }
 
   void _initWebSocket() {
@@ -135,25 +173,48 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
   }
 
   Future<void> _transmitLocation(Position pos, String userId) async {
+    final user = ref.read(authProvider).valueOrNull;
+    final geofenceState = ref.read(geofenceStateProvider);
+    final bool isInside = geofenceState?.state.name == 'inside' || geofenceState?.state.name == 'entered';
+
+    // 1. Broadcast via WebSocket
     try {
-      // Broadcast via WebSocket
       _wsService.sendLocationUpdate(
         userId: userId,
         latitude: pos.latitude,
         longitude: pos.longitude,
         accuracy: pos.accuracy,
+        isInsideGeofence: isInside,
       );
+    } catch (_) {}
 
-      // Broadcast via REST Endpoint
+    // 2. Broadcast directly to Shared Supabase Database for 24/7 Command Center sync
+    try {
+      await SupabaseRealtimeService().publishLiveLocation(
+        userId: userId,
+        officerId: user?.officerId ?? userId,
+        fullName: user?.fullName,
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        accuracy: pos.accuracy,
+        speed: pos.speed,
+        heading: pos.heading,
+        isInsideGeofence: isInside,
+      );
+    } catch (_) {}
+
+    // 3. Broadcast via FastAPI REST Endpoint
+    try {
       final api = ApiService();
       await api.post('/api/location/update', data: {
         'user_id': userId,
-        'officer_id': userId,
+        'officer_id': user?.officerId ?? userId,
         'latitude': pos.latitude,
         'longitude': pos.longitude,
         'accuracy': pos.accuracy,
         'speed': pos.speed,
         'heading': pos.heading,
+        'is_inside_geofence': isInside,
         'timestamp': DateTime.now().toUtc().toIso8601String(),
       });
     } catch (_) {}
@@ -164,6 +225,7 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
     _positionSubscription?.cancel();
     _telemetryHeartbeatTimer?.cancel();
     _wsService.disconnect();
+    SupabaseRealtimeService().unsubscribe();
     super.dispose();
   }
 

@@ -1,10 +1,10 @@
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
 
 /// Central application configuration handling API endpoints, environments, and feature flags.
 /// Supports zero-code switching between Development, Staging, and Production via:
-/// `--dart-define=API_BASE_URL=https://api.yourdomain.gov.in/api`
+/// `--dart-define=API_BASE_URL=https://sih-user-backend.onrender.com/api`
 class AppConfig {
   const AppConfig._();
 
@@ -35,12 +35,12 @@ class AppConfig {
   // Runtime overrides for local device testing without rebuild
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
   static const String _storageKey = 'custom_api_base_url';
-  
-  /// Current Active PC Wi-Fi IP
+
+  /// Current Active PC Wi-Fi IP (local dev fallback only)
   static const String localLanIp = '10.77.108.231';
-  /// Phone Hotspot Subnet Fallback IP
+  /// Phone Hotspot Subnet Fallback IP (local dev fallback only)
   static const String hotspotLanIp = '10.35.253.231';
-  
+
   static String? _runtimeBaseUrl;
 
   static String _cleanUrl(String url) {
@@ -54,33 +54,55 @@ class AppConfig {
     return clean;
   }
 
-  /// Primary Local Wi-Fi Endpoint
+  /// Dedicated 24/7 Render Cloud Backend for User App (deploy via render.yaml)
+  static const String primaryCloudUrl = 'https://sih-user-backend.onrender.com/api';
+
+  /// Existing Live 24/7 Shared Render Command Backend (already online on Render + Supabase)
+  static const String sharedCloudUrl = 'https://sih-command-backend.onrender.com/api';
+
+  /// Local dev fallbacks (never prioritized over 24/7 cloud)
   static const String localWifiUrl = 'http://10.77.108.231:8000/api';
-
-  /// Active Cloud Tunnel Endpoint (Accessible anywhere over 4G/5G mobile data)
-  static const String activeCloudUrl = 'https://reg-lucky-hire-retrieve.trycloudflare.com/api';
-
   static const String usbLoopbackUrl = 'http://127.0.0.1:8000/api';
 
-  /// Ordered list of candidate endpoints for seamless connection (USB prioritized for instant real-time)
+  static const String _envApiBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: '',
+  );
+
+  /// Ordered list of candidate endpoints: 24/7 Cloud first (no USB required), local dev last
   static List<String> get candidateEndpoints => [
-    usbLoopbackUrl,                  // 1. Direct USB Cable Loopback (0ms latency, Instant Real-Time)
-    if (_runtimeBaseUrl != null && _runtimeBaseUrl!.isNotEmpty && _runtimeBaseUrl != usbLoopbackUrl) _runtimeBaseUrl!,
-    localWifiUrl,                    // 2. Current High-Speed Wi-Fi LAN (PC IP: 10.77.108.231)
-    activeCloudUrl,                  // 3. High-speed Cloudflare Tunnel (Works on Airtel 4G/5G mobile data)
-    'http://10.35.253.231:8000/api', // 4. Mobile Hotspot Subnet
-    'http://192.168.43.1:8000/api',   // 5. Android Hotspot Default Gateway
-    'http://10.0.2.2:8000/api',      // 6. Android Emulator
+    if (_envApiBaseUrl.isNotEmpty) _cleanUrl(_envApiBaseUrl),
+    if (_runtimeBaseUrl != null &&
+        _runtimeBaseUrl!.isNotEmpty &&
+        !_isLegacyLocalOrTunnel(_runtimeBaseUrl!))
+      _runtimeBaseUrl!,
+    primaryCloudUrl,                 // 1. Dedicated 24/7 Render User Backend
+    sharedCloudUrl,                  // 2. Live 24/7 Shared Render Command Backend
+    if (!kIsWeb) ...[
+      localWifiUrl,                  // 3. Local Wi-Fi LAN (dev only)
+      'http://10.35.253.231:8000/api', // 4. Mobile Hotspot Subnet (dev only)
+      'http://192.168.43.1:8000/api',  // 5. Android Hotspot Gateway (dev only)
+      'http://10.0.2.2:8000/api',      // 6. Android Emulator (dev only)
+      usbLoopbackUrl,                // 7. USB Loopback (dev only)
+    ],
   ];
 
-  /// Initialize persistent runtime configuration on startup with auto-discovery
+  static bool _isLegacyLocalOrTunnel(String url) {
+    return url.contains('trycloudflare.com') ||
+        url.contains('loca.lt') ||
+        url.contains('127.0.0.1') ||
+        url.contains('localhost') ||
+        url.contains('10.77.108.231') ||
+        url.contains('10.35.253.231');
+  }
+
+  /// Initialize persistent runtime configuration on startup with cloud-first auto-discovery
   static Future<void> init() async {
     try {
       final savedUrl = await _storage.read(key: _storageKey);
       if (savedUrl != null && savedUrl.trim().isNotEmpty) {
-        // Purge dead tunnel hostnames that cause host lookup failure loops
-        if (savedUrl.contains('mall-inline-clark-textiles') ||
-            savedUrl.contains('sih-mosje-gateway.loca.lt')) {
+        // Purge dead tunnels and stale USB/LAN overrides so phones connect 24/7 over internet
+        if (_isLegacyLocalOrTunnel(savedUrl)) {
           await _storage.delete(key: _storageKey);
           _runtimeBaseUrl = null;
         } else {
@@ -89,13 +111,11 @@ class AppConfig {
       }
     } catch (_) {}
 
-    // Auto-probe in background if on physical device to guarantee zero-disconnects
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      autoDiscoverWorkingEndpoint().catchError((_) => null);
-    }
+    // Auto-probe in background to bind to the healthiest 24/7 cloud endpoint
+    autoDiscoverWorkingEndpoint().catchError((_) => null);
   }
 
-  /// Automatically tests candidate endpoints and binds to the first working one
+  /// Automatically tests candidate endpoints and binds to the first healthy one
   static Future<String?> autoDiscoverWorkingEndpoint() async {
     final candidates = candidateEndpoints;
     for (final candidate in candidates) {
@@ -109,18 +129,19 @@ class AppConfig {
     return null;
   }
 
-  /// Probe with 4-second timeout and TLS certificate tolerance
+  /// Cross-platform health probe (works on Web, Android, iOS, Desktop)
   static Future<bool> probeEndpoint(String baseUrl) async {
     try {
       final clean = _cleanUrl(baseUrl);
-      final testUri = Uri.parse('$clean/face/status?user_id=health_ping');
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 4)
-        ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-      final request = await client.getUrl(testUri).timeout(const Duration(seconds: 4));
-      final response = await request.close().timeout(const Duration(seconds: 4));
-      client.close(force: true);
-      return response.statusCode == 200 || response.statusCode == 400 || response.statusCode == 404;
+      final testUri = Uri.parse('$clean/health');
+      final response = await http
+          .get(testUri, headers: {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 6));
+      if (response.statusCode == 200) {
+        final body = response.body.toLowerCase();
+        return body.contains('healthy') || body.contains('status') || body.contains('ok');
+      }
+      return false;
     } catch (_) {
       return false;
     }
@@ -141,24 +162,17 @@ class AppConfig {
     } catch (_) {}
   }
 
-  /// Primary centralized API Base URL
+  /// Primary centralized API Base URL (24/7 Cloud by default on all platforms)
   static String get apiBaseUrl {
     if (_runtimeBaseUrl != null && _runtimeBaseUrl!.isNotEmpty) {
       return _runtimeBaseUrl!;
     }
 
-    const envDefine = String.fromEnvironment('API_BASE_URL', defaultValue: '');
-    if (envDefine.isNotEmpty) {
-      return _cleanUrl(envDefine);
+    if (_envApiBaseUrl.isNotEmpty) {
+      return _cleanUrl(_envApiBaseUrl);
     }
 
-    // Default development platform addresses
-    if (kIsWeb) {
-      return 'http://localhost:8000/api';
-    } else if (defaultTargetPlatform == TargetPlatform.android) {
-      return localWifiUrl;
-    }
-    return 'http://localhost:8000/api';
+    return sharedCloudUrl;
   }
 
   /// Root server host URL without trailing /api

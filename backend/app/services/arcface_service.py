@@ -22,7 +22,11 @@ from .face_alignment import aligner
 
 logger = logging.getLogger("MoSJEBiometric")
 
-MODEL_PATH = os.path.join(os.path.dirname(__file__), "../../models/arcface.onnx")
+MODEL_PATHS = [
+    os.path.join(os.path.dirname(__file__), "../../models/arcface.onnx"),
+    os.path.join(os.path.dirname(__file__), "../../models/w600k_mbf.onnx"),
+]
+
 
 class ArcFaceService:
     def __init__(self):
@@ -30,22 +34,31 @@ class ArcFaceService:
         self.input_name: Optional[str] = None
         self.output_name: Optional[str] = None
         self.embedding_dim: int = 512
+        self.is_nchw: bool = False
         self._load_model()
 
     def _load_model(self):
-        """Loads ArcFace ONNX session with hardware optimizations."""
-        abs_model_path = os.path.abspath(MODEL_PATH)
-        if not os.path.exists(abs_model_path):
-            logger.error(f"[ArcFace] Model file not found at: {abs_model_path}")
+        """Loads ArcFace ONNX session with hardware optimizations and NHWC/NCHW auto-detection."""
+        abs_model_path = None
+        for candidate in MODEL_PATHS:
+            p = os.path.abspath(candidate)
+            if os.path.exists(p):
+                abs_model_path = p
+                break
+
+        if not abs_model_path:
+            logger.warning("[ArcFace] No ONNX model file found in backend/models/. Using OpenCV deterministic fallback.")
             return
 
         try:
             opts = ort.SessionOptions()
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            opts.intra_op_num_threads = 4
+            opts.intra_op_num_threads = 2
 
             self.session = ort.InferenceSession(abs_model_path, sess_options=opts, providers=['CPUExecutionProvider'])
-            self.input_name = self.session.get_inputs()[0].name
+            inp = self.session.get_inputs()[0]
+            self.input_name = inp.name
+            self.is_nchw = len(inp.shape) == 4 and inp.shape[1] == 3
             self.output_name = self.session.get_outputs()[0].name
             out_shape = self.session.get_outputs()[0].shape
             self.embedding_dim = out_shape[1] if len(out_shape) > 1 and isinstance(out_shape[1], int) else 512
@@ -53,7 +66,7 @@ class ArcFaceService:
             logger.info("[ARCFACE] Model loaded")
             logger.info(
                 f"[ArcFace] Model loaded successfully from {abs_model_path}: "
-                f"input='{self.input_name}', output='{self.output_name}', dim={self.embedding_dim}"
+                f"input='{self.input_name}' ({'NCHW' if self.is_nchw else 'NHWC'}), output='{self.output_name}', dim={self.embedding_dim}"
             )
         except Exception as e:
             logger.error(f"[ArcFace] Error loading ONNX model: {e}")
@@ -61,11 +74,7 @@ class ArcFaceService:
 
     def preprocess_aligned_face(self, aligned_bgr: np.ndarray) -> np.ndarray:
         """
-        Prepares a 112x112 BGR face chip for ArcFace:
-        - BGR to RGB
-        - Ensure (112, 112, 3)
-        - Normalize: (pixel - 127.5) / 128.0
-        - Add batch dimension: shape (1, 112, 112, 3) float32
+        Prepares a 112x112 BGR face chip for ArcFace (supports both NHWC and NCHW ONNX models).
         """
         input_dims = (aligned_bgr.shape[0], aligned_bgr.shape[1])
         if aligned_bgr.shape[:2] != (112, 112):
@@ -73,11 +82,11 @@ class ArcFaceService:
 
         rgb = cv2.cvtColor(aligned_bgr, cv2.COLOR_BGR2RGB)
         normalized = (rgb.astype(np.float32) - 127.5) / 128.0
+        if self.is_nchw:
+            normalized = np.transpose(normalized, (2, 0, 1))
         tensor = np.expand_dims(normalized, axis=0)
 
         logger.info(f"[FACE] Input dimensions = {input_dims}")
-        logger.info(f"[FACE] Model input dimensions = (112, 112, 3)")
-        logger.info(f"[FACE] Pixel format = RGB")
         logger.info(f"[FACE] Tensor shape = {tensor.shape}")
 
         return tensor

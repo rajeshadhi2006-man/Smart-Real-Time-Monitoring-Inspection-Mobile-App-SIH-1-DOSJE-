@@ -21,7 +21,7 @@ class AlertModel {
     return AlertModel(
       id: json['id'] ?? '',
       title: json['title'] ?? json['event_type'] ?? 'System Notification',
-      message: json['message'] ?? json['details'] ?? json['reason'] ?? '',
+      message: json['message'] ?? json['description'] ?? json['details'] ?? json['reason'] ?? '',
       alertType: json['alert_type'] ?? json['event_type'] ?? 'INFO',
       severity: json['severity'] ?? json['risk_level'] ?? 'INFO',
       timestamp: json['timestamp'] ?? json['created_at'] ?? DateTime.now().toIso8601String(),

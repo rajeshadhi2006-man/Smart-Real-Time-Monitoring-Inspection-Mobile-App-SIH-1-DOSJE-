@@ -114,5 +114,24 @@ final inspectionsProvider = FutureProvider<List<InspectionModel>>((ref) async {
 // Verification State Provider
 final verificationResultProvider = StateProvider<VerificationResult?>((ref) => null);
 
-// Alerts List Provider
-final alertsProvider = StateProvider<List<AlertModel>>((ref) => []);
+// Alerts List Notifier (fetches live alerts from shared Supabase DB & FastAPI)
+class AlertsNotifier extends StateNotifier<List<AlertModel>> {
+  final InspectionService _service;
+
+  AlertsNotifier(this._service) : super([]) {
+    refresh();
+  }
+
+  Future<void> refresh({String? userId}) async {
+    try {
+      final list = await _service.getAlerts(userId: userId);
+      if (mounted) {
+        state = list;
+      }
+    } catch (_) {}
+  }
+}
+
+final alertsProvider = StateNotifierProvider<AlertsNotifier, List<AlertModel>>((ref) {
+  return AlertsNotifier(ref.watch(inspectionServiceProvider));
+});

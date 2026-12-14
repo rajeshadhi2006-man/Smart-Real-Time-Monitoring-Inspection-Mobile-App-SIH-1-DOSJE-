@@ -4,6 +4,10 @@ import L from 'leaflet';
 import { OfficerLocation, GeofenceZone, AssignmentSubmission } from '../types';
 import { decodeGeoHash } from '../geohash';
 
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || 'https://sih-command-backend.onrender.com'
+).replace(/\/+$/, '');
+
 interface MapViewProps {
   officers: OfficerLocation[];
   geofence: GeofenceZone | null;
@@ -200,7 +204,7 @@ export const MapView: React.FC<MapViewProps> = ({
           const isVerified = sub.location_verified || sub.submission_status === 'VERIFIED';
           const fullImgUrl = sub.image_url.startsWith('http')
             ? sub.image_url
-            : `http://127.0.0.1:8000${sub.image_url}`;
+            : `${API_BASE_URL}${sub.image_url}`;
 
           return (
             <Marker

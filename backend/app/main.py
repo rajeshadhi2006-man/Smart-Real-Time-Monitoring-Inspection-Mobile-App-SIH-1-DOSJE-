@@ -173,24 +173,31 @@ def get_inspection_teams():
 
 @app.on_event("startup")
 async def startup_event():
-    """Load AI models once at application startup."""
-    try:
-        from .services.voice_verification import voice_service
-        logger = settings
-        print("[STARTUP] Pre-warming SpeechBrain ECAPA-TDNN model...")
-        voice_service.load_model()
-        print("[STARTUP] SpeechBrain ECAPA-TDNN model loaded successfully.")
-    except Exception as e:
-        print(f"[STARTUP ERROR] Failed to load SpeechBrain model at startup: {e}")
+    """Pre-warm SpeechBrain model in background so cloud health checks pass immediately."""
+    import threading
 
+    def _warm_voice():
+        try:
+            from .services.voice_verification import voice_service
+            print("[STARTUP] Pre-warming SpeechBrain ECAPA-TDNN model in background...")
+            voice_service.load_model()
+            print("[STARTUP] SpeechBrain ECAPA-TDNN model loaded successfully.")
+        except Exception as e:
+            print(f"[STARTUP WARNING] Voice model background warm-up skipped: {e}")
+
+    threading.Thread(target=_warm_voice, daemon=True).start()
+
+@app.get("/health")
 @app.get("/api/health")
 def health_check():
     from .services.voice_verification import voice_service
+    from .services.supabase_service import supabase_db
     voice_status = "LOADED" if voice_service.model is not None else "STANDBY"
     return {
         "status": "HEALTHY",
         "service": settings.PROJECT_NAME,
         "version": settings.VERSION,
+        "supabase": "connected" if supabase_db.client is not None else "unavailable",
         "arcface_model": settings.MODEL_VERSION,
         "embedding_dimensions": settings.EMBEDDING_DIM,
         "match_threshold": settings.FACE_MATCH_THRESHOLD,

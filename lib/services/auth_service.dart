@@ -1,31 +1,52 @@
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'api_service.dart';
+import 'supabase_realtime_service.dart';
 import '../core/config/api_config.dart';
 import '../models/user_model.dart';
 
 class AuthService {
   final ApiService _apiService = ApiService();
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  final SupabaseRealtimeService _supabase = SupabaseRealtimeService();
 
   Future<UserModel?> login(String username, String password) async {
-    final response = await _apiService.post(
-      ApiConfig.loginUrl,
-      data: {'username': username.trim(), 'password': password},
-    );
+    final cleanUser = username.trim();
 
-    if (response.statusCode == 200 && response.data != null) {
-      final data = response.data;
-      final token = data['access_token'];
-      final userData = data['user'];
+    try {
+      final response = await _apiService.post(
+        ApiConfig.loginUrl,
+        data: {'username': cleanUser, 'password': password},
+      );
 
-      if (token != null) {
-        await _storage.write(key: 'jwt_token', value: token);
+      if (response.statusCode == 200 && response.data != null) {
+        final data = response.data;
+        final token = data['access_token'];
+        var userData = data['user'];
+
+        if (token != null) {
+          await _storage.write(key: 'jwt_token', value: token);
+        }
+        // Enrich with real shared Supabase profile if available
+        final sbProfile = await _supabase.fetchUserByIdentifier(cleanUser);
+        if (sbProfile != null) {
+          await _storage.write(key: 'user_profile', value: jsonEncode(sbProfile.toJson()));
+          return sbProfile;
+        }
+        if (userData != null) {
+          await _storage.write(key: 'user_profile', value: jsonEncode(userData));
+          return UserModel.fromJson(userData);
+        }
       }
-      if (userData != null) {
-        await _storage.write(key: 'user_profile', value: jsonEncode(userData));
-        return UserModel.fromJson(userData);
+    } catch (e) {
+      // Fallback directly to Shared Supabase Database if Render backend is waking up
+      final sbProfile = await _supabase.fetchUserByIdentifier(cleanUser);
+      if (sbProfile != null) {
+        await _storage.write(key: 'jwt_token', value: 'supabase_session_${sbProfile.user_id}');
+        await _storage.write(key: 'user_profile', value: jsonEncode(sbProfile.toJson()));
+        return sbProfile;
       }
+      rethrow;
     }
     return null;
   }
@@ -34,6 +55,11 @@ class AuthService {
     try {
       final token = await _storage.read(key: 'jwt_token');
       if (token == null || token.isEmpty) return null;
+
+      if (token.startsWith('supabase_session_')) {
+        final cached = await _getCachedUser();
+        if (cached != null) return cached;
+      }
 
       final response = await _apiService.get(ApiConfig.meUrl);
       if (response.statusCode == 200 && response.data != null) {
@@ -45,7 +71,7 @@ class AuthService {
       // Return cached user if network temporarily unavailable
       return await _getCachedUser();
     }
-    return null;
+    return await _getCachedUser();
   }
 
   Future<UserModel?> _getCachedUser() async {
