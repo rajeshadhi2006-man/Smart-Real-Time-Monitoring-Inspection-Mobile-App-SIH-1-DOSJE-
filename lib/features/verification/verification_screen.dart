@@ -13,6 +13,7 @@ import '../../core/widgets/tactical_telemetry_bar.dart';
 import '../../providers/app_providers.dart';
 import '../../services/api_service.dart';
 import '../../services/location_service.dart';
+import '../../services/supabase_realtime_service.dart';
 import '../face_verification/models/face_verification_result.dart';
 import '../face_verification/providers/face_verification_provider.dart';
 import '../face_verification/screens/face_enrollment_screen.dart';
@@ -438,18 +439,37 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
     if (user == null) return;
 
     setState(() => _isSubmittingAttendance = true);
+    final lat = _currentPosition?.latitude ?? 0.0;
+    final lon = _currentPosition?.longitude ?? 0.0;
+    final faceOk = _faceStatus == "VERIFIED";
+    final voiceOk = _voiceStatus == "VERIFIED";
+    final geoId = _assignedGeofence?['id'] ?? _assignedGeofence?['geofence_id'] ?? 'GEOFENCE-001';
+
+    // Always sync directly to shared Supabase DB for Web Command Center & Inspector App
+    await SupabaseRealtimeService().recordAttendanceEntry(
+      userId: user.user_id,
+      officerId: user.officerId.isNotEmpty ? user.officerId : user.user_id,
+      fullName: user.fullName,
+      latitude: lat,
+      longitude: lon,
+      geofenceVerified: _isInsideGeofence,
+      faceVerified: faceOk,
+      voiceVerified: voiceOk,
+      geofenceId: geoId.toString(),
+    );
+
     try {
       final response = await ApiService().post(
         ApiConfig.attendanceEntryUrl,
         data: {
           'user_id': user.user_id,
           'officer_id': user.officerId.isNotEmpty ? user.officerId : user.user_id,
-          'latitude': _currentPosition?.latitude ?? 0.0,
-          'longitude': _currentPosition?.longitude ?? 0.0,
+          'latitude': lat,
+          'longitude': lon,
           'geofence_verified': _isInsideGeofence,
-          'face_verified': _faceStatus == "VERIFIED",
-          'voice_verified': _voiceStatus == "VERIFIED",
-          'geofence_id': _assignedGeofence?['id'] ?? _assignedGeofence?['geofence_id'] ?? 'GEOFENCE-001',
+          'face_verified': faceOk,
+          'voice_verified': voiceOk,
+          'geofence_id': geoId,
         },
       );
       if (response.statusCode == 200 || response.statusCode == 201) {

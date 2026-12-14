@@ -105,8 +105,13 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
     if (user != null) {
       final uId = user.user_id.isNotEmpty ? user.user_id : user.officerId;
       _wsService.connect(uId);
+      SupabaseRealtimeService().upsertDevicePresence(
+        userId: uId,
+        officerId: user.officerId,
+        fullName: user.fullName,
+      );
       _wsService.eventStream?.listen((event) {
-        final type = event['type'] ?? event['event'];
+        final type = (event['type'] ?? event['event'] ?? '').toString().toUpperCase();
         if (type == 'RANDOM_VERIFICATION_REQUEST' || type == 'VC_SESSION_REQUESTED') {
           if (mounted) {
             showDialog(
@@ -116,6 +121,20 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
                 sessionData: event['data'] ?? event,
               ),
             );
+          }
+        } else if (type.contains('ASSIGNMENT') || type.contains('GEOFENCE')) {
+          if (mounted) {
+            ref.invalidate(assignmentsProvider);
+            ref.invalidate(inspectionsProvider);
+          }
+        } else if (type.contains('INSPECTION')) {
+          if (mounted) {
+            ref.invalidate(inspectionsProvider);
+            ref.invalidate(assignmentsProvider);
+          }
+        } else if (type.contains('ALERT')) {
+          if (mounted) {
+            ref.read(alertsProvider.notifier).refresh(userId: uId);
           }
         }
       });
@@ -188,7 +207,7 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
       );
     } catch (_) {}
 
-    // 2. Broadcast directly to Shared Supabase Database for 24/7 Command Center sync
+    // 2. Broadcast directly to Shared Supabase Database for 24/7 Command Center & Inspector sync
     try {
       await SupabaseRealtimeService().publishLiveLocation(
         userId: userId,
@@ -200,6 +219,11 @@ class _MainShellScreenState extends ConsumerState<MainShellScreen> {
         speed: pos.speed,
         heading: pos.heading,
         isInsideGeofence: isInside,
+      );
+      await SupabaseRealtimeService().upsertDevicePresence(
+        userId: userId,
+        officerId: user?.officerId ?? userId,
+        fullName: user?.fullName,
       );
     } catch (_) {}
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:geolocator/geolocator.dart';
 import 'api_service.dart';
 import 'location_service.dart';
+import 'supabase_realtime_service.dart';
 import '../core/config/api_config.dart';
 import '../models/assignment_model.dart';
 
@@ -92,14 +93,28 @@ class GeofenceService {
     required double longitude,
     required double accuracy,
   }) async {
+    final gId = assignment.geofenceId.isNotEmpty ? assignment.geofenceId : assignment.id;
+    final gName = assignment.geofenceName.isNotEmpty ? assignment.geofenceName : assignment.title;
+    try {
+      await SupabaseRealtimeService().recordGeofenceEvent(
+        userId: userId,
+        officerId: userId,
+        geofenceId: gId,
+        geofenceName: gName,
+        eventType: 'ENTRY',
+        latitude: latitude,
+        longitude: longitude,
+        accuracy: accuracy,
+      );
+    } catch (_) {}
     try {
       await _apiService.post(
         ApiConfig.geofenceEntryUrl,
         data: {
           'user_id': userId,
           'officer_id': userId,
-          'geofence_id': assignment.geofenceId.isNotEmpty ? assignment.geofenceId : assignment.id,
-          'geofence_name': assignment.geofenceName.isNotEmpty ? assignment.geofenceName : assignment.title,
+          'geofence_id': gId,
+          'geofence_name': gName,
           'latitude': latitude,
           'longitude': longitude,
           'accuracy': accuracy,
@@ -117,14 +132,28 @@ class GeofenceService {
     required double longitude,
     required double accuracy,
   }) async {
+    final gId = assignment.geofenceId.isNotEmpty ? assignment.geofenceId : assignment.id;
+    final gName = assignment.geofenceName.isNotEmpty ? assignment.geofenceName : assignment.title;
+    try {
+      await SupabaseRealtimeService().recordGeofenceEvent(
+        userId: userId,
+        officerId: userId,
+        geofenceId: gId,
+        geofenceName: gName,
+        eventType: 'EXIT',
+        latitude: latitude,
+        longitude: longitude,
+        accuracy: accuracy,
+      );
+    } catch (_) {}
     try {
       await _apiService.post(
         ApiConfig.geofenceExitUrl,
         data: {
           'user_id': userId,
           'officer_id': userId,
-          'geofence_id': assignment.geofenceId.isNotEmpty ? assignment.geofenceId : assignment.id,
-          'geofence_name': assignment.geofenceName.isNotEmpty ? assignment.geofenceName : assignment.title,
+          'geofence_id': gId,
+          'geofence_name': gName,
           'latitude': latitude,
           'longitude': longitude,
           'accuracy': accuracy,

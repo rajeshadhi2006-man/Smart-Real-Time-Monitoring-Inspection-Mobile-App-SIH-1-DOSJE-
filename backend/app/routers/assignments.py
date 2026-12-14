@@ -215,28 +215,72 @@ def get_my_assignments(officer_id: Optional[str] = None):
     return list_assignments(user_id=officer_id)
 
 
+def _resolve_assignment_record(assignment_id: str) -> Optional[Dict[str, Any]]:
+    cached_asgs = _load_assignments_cache()
+    match = next((a for a in cached_asgs if a.get("assignment_id") == assignment_id or a.get("id") == assignment_id), None)
+    if match:
+        return match
+
+    if supabase_db.client:
+        try:
+            res = supabase_db.client.table("assignments").select("*").eq("assignment_id", assignment_id).execute()
+            if res.data:
+                return res.data[0]
+        except Exception:
+            pass
+
+        try:
+            ga = supabase_db.client.table("geofence_assignments").select("*, geofences(*)").eq("id", assignment_id).execute()
+            if ga.data:
+                row = ga.data[0]
+                geo = row.get("geofences") or {}
+                lat = float(geo.get("center_latitude") or 11.0168)
+                lon = float(geo.get("center_longitude") or 76.9558)
+                return {
+                    "assignment_id": assignment_id,
+                    "title": row.get("assignment_name") or geo.get("name") or "Perimeter Assignment",
+                    "target_latitude": lat,
+                    "target_longitude": lon,
+                    "target_geohash": gh.encode(lat, lon, precision=8),
+                    "allowed_radius_meters": float(geo.get("radius_meters") or 200.0),
+                    "source_table": "geofence_assignments",
+                }
+        except Exception:
+            pass
+
+        try:
+            insp = supabase_db.client.table("inspections").select("*").eq("id", assignment_id).execute()
+            if insp.data:
+                row = insp.data[0]
+                lat, lon = 11.0168, 76.9558
+                if row.get("project_id"):
+                    p = supabase_db.client.table("projects").select("*").eq("id", row["project_id"]).execute()
+                    if p.data:
+                        plat = float(p.data[0].get("latitude") or 0.0)
+                        plon = float(p.data[0].get("longitude") or 0.0)
+                        if plat != 0.0 and plon != 0.0:
+                            lat, lon = plat, plon
+                return {
+                    "assignment_id": assignment_id,
+                    "title": row.get("project_name") or "DoSJE Inspection",
+                    "target_latitude": lat,
+                    "target_longitude": lon,
+                    "target_geohash": gh.encode(lat, lon, precision=8),
+                    "allowed_radius_meters": 250.0,
+                    "source_table": "inspections",
+                }
+        except Exception:
+            pass
+
+    return None
+
+
 @router.get("/{assignment_id}")
 def get_assignment_details(assignment_id: str):
     """
     Retrieves full details for a specific assignment, including any submitted evidence.
     """
-    # 1. Try Supabase
-    assignment = None
-    if supabase_db.client:
-        try:
-            res = supabase_db.client.table("assignments").select("*").eq("assignment_id", assignment_id).execute()
-            if res.data and len(res.data) > 0:
-                assignment = res.data[0]
-        except Exception:
-            pass
-
-    # 2. Fallback to cache
-    if not assignment:
-        cached = _load_assignments_cache()
-        match = next((a for a in cached if a.get("assignment_id") == assignment_id), None)
-        if match:
-            assignment = match
-
+    assignment = _resolve_assignment_record(assignment_id)
     if not assignment:
         raise HTTPException(status_code=404, detail=f"Assignment {assignment_id} not found.")
 
@@ -318,16 +362,9 @@ async def submit_assignment_evidence(
     """
     logger.info(f"[EVIDENCE SUBMISSION] asg={assignment_id}, user={user_id}, lat={latitude}, lon={longitude}, acc={accuracy}m")
 
-    # 1. Fetch assignment
+    # 1. Fetch assignment across assignments / geofence_assignments / inspections
     cached_asgs = _load_assignments_cache()
-    assignment = next((a for a in cached_asgs if a.get("assignment_id") == assignment_id), None)
-    if not assignment and supabase_db.client:
-        try:
-            res = supabase_db.client.table("assignments").select("*").eq("assignment_id", assignment_id).execute()
-            if res.data:
-                assignment = res.data[0]
-        except Exception:
-            pass
+    assignment = _resolve_assignment_record(assignment_id)
 
     if not assignment:
         raise HTTPException(status_code=404, detail=f"Assignment {assignment_id} not found.")
@@ -417,14 +454,29 @@ async def submit_assignment_evidence(
     evidences.insert(0, evidence_record)
     _save_evidence_cache(evidences)
 
-    # Save to Supabase assignment_evidence table if accessible
+    # Save to Supabase assignment_evidence + shared inspection_evidence
     if supabase_db.client:
         try:
             supabase_db.client.table("assignment_evidence").insert(evidence_record).execute()
         except Exception as e:
             logger.debug(f"Supabase assignment_evidence insert skipped: {e}")
 
-    # 6. Update assignment status to COMPLETED
+        try:
+            supabase_db.client.table("inspection_evidence").insert({
+                "id": evidence_id,
+                "inspection_id": assignment_id,
+                "evidence_type": "PHOTO",
+                "file_url": evidence_url,
+                "latitude": latitude,
+                "longitude": longitude,
+                "timestamp": captured_at or now_iso,
+                "inspector_id": user_id,
+                "description": spatial_eval["reason"],
+            }).execute()
+        except Exception as e:
+            logger.debug(f"Supabase inspection_evidence insert skipped: {e}")
+
+    # 6. Update assignment / inspection status to COMPLETED
     assignment["status"] = "COMPLETED"
     assignment["updated_at"] = now_iso
     _save_assignments_cache(cached_asgs)
@@ -435,8 +487,22 @@ async def submit_assignment_evidence(
                 "status": "COMPLETED",
                 "updated_at": now_iso,
             }).eq("assignment_id", assignment_id).execute()
-        except Exception as e:
-            logger.debug(f"Supabase assignment status update skipped: {e}")
+        except Exception:
+            pass
+        try:
+            supabase_db.client.table("inspections").update({
+                "status": "COMPLETED",
+                "completion_time": now_iso,
+                "updated_at": now_iso,
+            }).eq("id", assignment_id).execute()
+        except Exception:
+            pass
+        try:
+            supabase_db.client.table("geofence_assignments").update({
+                "status": "COMPLETED",
+            }).eq("id", assignment_id).execute()
+        except Exception:
+            pass
 
     # 7. Broadcast real-time update to WebSocket dashboard
     broadcast_payload = {

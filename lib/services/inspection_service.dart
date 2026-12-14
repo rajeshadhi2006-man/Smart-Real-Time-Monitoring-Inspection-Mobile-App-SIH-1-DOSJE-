@@ -111,6 +111,7 @@ class InspectionService {
     required String staffSummary,
     required String remarks,
   }) async {
+    bool apiOk = false;
     try {
       final response = await _apiService.post(
         "${ApiConfig.inspectionsUrl}/$inspectionId/report",
@@ -129,9 +130,27 @@ class InspectionService {
           'remarks': remarks,
         },
       );
-      return response.statusCode == 200;
-    } catch (_) {
-      return false;
-    }
+      apiOk = response.statusCode == 200;
+    } catch (_) {}
+
+    // Always sync directly to shared Supabase DB for Web Command Center & Inspector App
+    final sbOk = await _supabase.submitInspectionReportToSharedDb(
+      inspectionId: inspectionId,
+      projectId: 'proj-001',
+      inspectorId: inspectorId,
+      inspectorName: inspectorName,
+      latitude: latitude,
+      longitude: longitude,
+      accuracy: accuracy,
+      geofenceStatus: geofenceStatus,
+      observations: observations,
+      complianceFindings: complianceFindings,
+      violations: violations,
+      beneficiarySummary: beneficiarySummary,
+      staffSummary: staffSummary,
+      remarks: remarks,
+    );
+
+    return apiOk || sbOk;
   }
 }

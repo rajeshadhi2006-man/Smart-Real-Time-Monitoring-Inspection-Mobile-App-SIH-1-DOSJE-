@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/config/api_config.dart';
+import '../core/config/app_config.dart';
 
 enum WsConnectionStatus { connecting, connected, offline, reconnecting }
 
 class WebSocketService {
   WebSocketChannel? _channel;
+  WebSocketChannel? _liveChannel;
   StreamController<Map<String, dynamic>>? _eventController;
   final StreamController<WsConnectionStatus> _statusController = StreamController<WsConnectionStatus>.broadcast();
 
@@ -34,33 +36,41 @@ class WebSocketService {
     try {
       _statusController.add(_reconnectAttempts > 0 ? WsConnectionStatus.reconnecting : WsConnectionStatus.connecting);
       final wsEndpoint = ApiConfig.userWsUrl(_currentUserId!);
-      final url = Uri.parse(wsEndpoint);
-
-      _channel = WebSocketChannel.connect(url);
+      _channel = WebSocketChannel.connect(Uri.parse(wsEndpoint));
       _isConnected = true;
       _reconnectAttempts = 0;
       _statusController.add(WsConnectionStatus.connected);
 
       _channel?.stream.listen(
-        (message) {
-          try {
-            final data = jsonDecode(message.toString());
-            if (data is Map<String, dynamic>) {
-              _eventController?.add(data);
-            }
-          } catch (_) {}
-        },
-        onError: (error) {
-          _handleDisconnection();
-        },
-        onDone: () {
-          _handleDisconnection();
-        },
+        _handleMessage,
+        onError: (_) => _handleDisconnection(),
+        onDone: _handleDisconnection,
         cancelOnError: true,
       );
+
+      // Also connect to shared Command Center /ws/live channel so broadcasts from
+      // Web Dashboard & Inspector App reach this User App immediately
+      try {
+        _liveChannel?.sink.close();
+        _liveChannel = WebSocketChannel.connect(Uri.parse(AppConfig.wsLiveUrl));
+        _liveChannel?.stream.listen(
+          _handleMessage,
+          onError: (_) {},
+          onDone: () {},
+        );
+      } catch (_) {}
     } catch (e) {
       _handleDisconnection();
     }
+  }
+
+  void _handleMessage(dynamic message) {
+    try {
+      final data = jsonDecode(message.toString());
+      if (data is Map<String, dynamic>) {
+        _eventController?.add(data);
+      }
+    } catch (_) {}
   }
 
   void _handleDisconnection() {
@@ -70,7 +80,6 @@ class WebSocketService {
 
     if (_shouldReconnect && _currentUserId != null) {
       _reconnectAttempts++;
-      // Backoff: 2s, 4s, 8s, capped at 15s
       final delaySeconds = (_reconnectAttempts * 2).clamp(2, 15);
       _statusController.add(WsConnectionStatus.reconnecting);
       _reconnectTimer?.cancel();
@@ -112,8 +121,9 @@ class WebSocketService {
     _reconnectTimer?.cancel();
     _channel?.sink.close();
     _channel = null;
+    _liveChannel?.sink.close();
+    _liveChannel = null;
     _isConnected = false;
     _statusController.add(WsConnectionStatus.offline);
   }
 }
-

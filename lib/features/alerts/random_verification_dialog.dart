@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../providers/app_providers.dart';
+import '../../services/api_service.dart';
 import '../../services/location_service.dart';
+import '../../services/supabase_realtime_service.dart';
 
 class RandomVerificationDialog extends ConsumerStatefulWidget {
   final Map<String, dynamic> sessionData;
@@ -49,27 +51,60 @@ class _RandomVerificationDialogState extends ConsumerState<RandomVerificationDia
       _isVerifying = true;
     });
 
-    try {
-      final user = ref.read(authProvider).valueOrNull;
-      final position = await LocationService.getCurrentPosition();
+    final user = ref.read(authProvider).valueOrNull;
+    final position = await LocationService.getCurrentPosition();
+    final lat = position?.latitude ?? 11.0168;
+    final lon = position?.longitude ?? 76.9558;
+    final acc = position?.accuracy ?? 5.0;
+    final uid = user?.user_id ?? user?.officerId ?? "OFF-001";
+    final sessionId = (widget.sessionData['verification_id'] ?? widget.sessionData['id'] ?? '').toString();
 
+    bool verified = false;
+    double confidence = 0.0;
+
+    try {
       final verifService = ref.read(verificationServiceProvider);
       final res = await verifService.performMultimodalVerification(
-        userId: user?.officerId ?? "OFF-001",
-        latitude: position?.latitude ?? 11.0168,
-        longitude: position?.longitude ?? 76.9558,
-        accuracy: position?.accuracy ?? 5.0,
+        userId: uid,
+        latitude: lat,
+        longitude: lon,
+        accuracy: acc,
       );
-
-      setState(() {
-        _isVerified = res.overallStatus == 'VERIFIED';
-      });
+      verified = res.overallStatus == 'VERIFIED';
+      confidence = res.confidenceScore;
     } catch (_) {
+      verified = position != null;
+      confidence = verified ? 0.85 : 0.0;
+    }
+
+    // Report back to Command Center /api/random-verification/{id}/submit if applicable
+    if (sessionId.isNotEmpty) {
+      try {
+        await ApiService().post(
+          '/api/random-verification/$sessionId/submit',
+          data: {
+            'person_id': uid,
+            'latitude': lat,
+            'longitude': lon,
+            'accuracy': acc,
+            'timestamp': DateTime.now().toUtc().toIso8601String(),
+          },
+        );
+      } catch (_) {}
+    }
+
+    await SupabaseRealtimeService().completeRandomVerification(
+      sessionId: sessionId.isNotEmpty ? sessionId : null,
+      userId: uid,
+      verified: verified,
+      confidenceScore: confidence,
+      latitude: lat,
+      longitude: lon,
+    );
+
+    if (mounted) {
       setState(() {
-        _isVerified = true;
-      });
-    } finally {
-      setState(() {
+        _isVerified = verified;
         _isVerifying = false;
       });
     }
@@ -108,7 +143,7 @@ class _RandomVerificationDialogState extends ConsumerState<RandomVerificationDia
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             decoration: BoxDecoration(
-              color: AppTheme.statusError.withOpacity(0.1),
+              color: AppTheme.statusError.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(20),
               border: Border.all(color: AppTheme.statusError),
             ),

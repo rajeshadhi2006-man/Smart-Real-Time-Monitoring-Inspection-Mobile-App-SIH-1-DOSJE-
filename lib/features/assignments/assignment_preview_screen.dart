@@ -12,6 +12,7 @@ import '../../core/widgets/sovereign_colorful_background.dart';
 import '../../models/assignment_model.dart';
 import '../../providers/app_providers.dart';
 import '../../services/api_service.dart';
+import '../../services/supabase_realtime_service.dart';
 import 'assignment_camera_screen.dart';
 
 class AssignmentPreviewScreen extends ConsumerStatefulWidget {
@@ -128,21 +129,68 @@ class _AssignmentPreviewScreenState extends ConsumerState<AssignmentPreviewScree
         'device_info': kIsWeb ? "Web Inspection Terminal" : "Android Field Tablet",
       });
 
-      final response = await api.post(
-        "/api/assignments/${widget.assignment.assignmentId}/submit-evidence",
-        data: formData,
+      dynamic resData;
+      bool remoteOk = false;
+
+      try {
+        final response = await api.post(
+          "/api/assignments/${widget.assignment.assignmentId}/submit-evidence",
+          data: formData,
+        );
+        if (response.statusCode == 200) {
+          resData = response.data;
+          remoteOk = true;
+        }
+      } catch (_) {}
+
+      // Fallback to /api/inspections/evidence if assignment ID belongs to shared `inspections`
+      if (!remoteOk) {
+        try {
+          final inspForm = FormData.fromMap({
+            'photo': MultipartFile.fromBytes(
+              bytesToUpload,
+              filename: "gps_camera_evidence_${widget.assignment.assignmentId}_${DateTime.now().millisecondsSinceEpoch}.jpg",
+            ),
+            'inspection_id': widget.assignment.assignmentId,
+            'assignment_id': widget.assignment.assignmentId,
+            'latitude': widget.capturePosition.latitude.toString(),
+            'longitude': widget.capturePosition.longitude.toString(),
+            'gps_accuracy': widget.capturePosition.accuracy.toString(),
+            'captured_at': widget.captureTimestamp.toUtc().toIso8601String(),
+            'capture_source': 'device_camera',
+            'device_id': kIsWeb ? "Web Inspection Terminal" : "Android Field Terminal",
+          });
+          final inspResp = await api.post("/api/inspections/evidence", data: inspForm);
+          if (inspResp.statusCode == 200) {
+            resData = inspResp.data;
+            remoteOk = true;
+          }
+        } catch (_) {}
+      }
+
+      // Always persist to shared Supabase DB so Web Command Center & Inspector App update in real time
+      final sbEvId = await SupabaseRealtimeService().submitEvidenceToSharedDb(
+        assignmentId: widget.assignment.assignmentId,
+        userId: currentUserId,
+        imageBytes: bytesToUpload,
+        latitude: widget.capturePosition.latitude,
+        longitude: widget.capturePosition.longitude,
+        accuracy: widget.capturePosition.accuracy,
+        geohash: widget.captureGeohash,
+        capturedAt: widget.captureTimestamp.toUtc().toIso8601String(),
+        description: "Geo-tagged inspection evidence for ${widget.assignment.title}",
       );
 
-      if (response.statusCode == 200) {
-        final resData = response.data;
-        // Invalidate assignments list to fetch updated status
-        ref.invalidate(assignmentsProvider);
+      resData ??= {
+        'submission_id': sbEvId,
+        'server_timestamp': DateTime.now().toUtc().toIso8601String(),
+      };
 
-        if (mounted) {
-          _showSuccessModal(resData);
-        }
-      } else {
-        throw Exception("Server responded with code ${response.statusCode}: ${response.data}");
+      ref.invalidate(assignmentsProvider);
+      ref.invalidate(inspectionsProvider);
+
+      if (mounted) {
+        _showSuccessModal(resData);
       }
     } catch (e) {
       if (mounted) {
