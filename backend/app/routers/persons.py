@@ -594,6 +594,15 @@ async def cascade_delete_person_records(
         execute_supabase_delete("geofences", {"person_id": cid})
         execute_supabase_delete("geofence_assignments", {"user_id": cid})
         execute_supabase_delete("enrolled_attendance_users", {"user_id": cid})
+        try:
+            uuid.UUID(cid)
+            execute_supabase_delete("profiles", {"id": cid})
+            execute_supabase_delete("users", {"id": cid})
+        except ValueError:
+            pass
+        if "@" in cid:
+            execute_supabase_delete("profiles", {"email": cid})
+            execute_supabase_delete("users", {"email": cid})
 
     # 6. Broadcast WebSocket deletion events to Dashboard, Users, and Attendance views
     payload = {
