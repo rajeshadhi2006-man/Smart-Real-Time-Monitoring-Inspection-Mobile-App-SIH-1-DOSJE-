@@ -209,24 +209,41 @@ export function useLiveLocations() {
         refreshLocations();
       } else if (eventType === 'PERSON_DELETED' || eventType === 'USER_DELETED') {
         const delId = msg.data?.person_id || msg.data?.id || msg.data?.user_id;
-        if (delId) {
+        const aliasSet = new Set<string>(
+          [delId, ...(Array.isArray(msg.data?.aliases) ? msg.data.aliases : [])]
+            .filter(Boolean)
+            .map((v: any) => String(v).toLowerCase())
+        );
+        if (aliasSet.size > 0) {
           setUsersMap((prev) => {
             const next = new Map(prev);
-            next.delete(delId);
+            for (const key of Array.from(next.keys())) {
+              if (aliasSet.has(key.toLowerCase())) next.delete(key);
+            }
             return next;
           });
           setHistoryMap((prev) => {
             const next = new Map(prev);
-            next.delete(delId);
+            for (const key of Array.from(next.keys())) {
+              if (aliasSet.has(key.toLowerCase())) next.delete(key);
+            }
             return next;
           });
           setAnimatedCoords((prev) => {
             const next = { ...prev };
-            delete next[delId];
+            Object.keys(next).forEach((k) => {
+              if (aliasSet.has(k.toLowerCase())) delete next[k];
+            });
             return next;
           });
-          setGeofences((prev) => prev.filter((g) => g.person_id !== delId && g.id !== `geo-${delId.toLowerCase()}`));
-          setSelectedUserId((curr) => (curr === delId ? null : curr));
+          setGeofences((prev) =>
+            prev.filter(
+              (g) =>
+                !aliasSet.has(String(g.person_id || '').toLowerCase()) &&
+                !aliasSet.has(String(g.id || '').replace(/^geo-/i, '').toLowerCase())
+            )
+          );
+          setSelectedUserId((curr) => (curr && aliasSet.has(curr.toLowerCase()) ? null : curr));
         }
         refreshLocations();
       } else if (eventType === 'USER_DISCONNECTED') {

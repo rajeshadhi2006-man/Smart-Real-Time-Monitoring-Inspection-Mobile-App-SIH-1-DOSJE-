@@ -1,5 +1,6 @@
 import uuid
 import time
+import logging
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Query
@@ -8,6 +9,8 @@ from pydantic import BaseModel, Field
 from ..database import query_all, query_one, execute_commit
 from ..websocket.connection_manager import manager
 from ..services.supabase_service import execute_supabase_upsert, to_supabase_uuid
+
+logger = logging.getLogger("persons")
 
 router = APIRouter(prefix="/api/persons", tags=["Unified Person Enrollment"])
 
@@ -451,99 +454,176 @@ def get_person_details(person_id: str):
     res["verification_logs"] = vlogs
     return res
 
+async def cascade_delete_person_records(
+    clean_id: str,
+    *,
+    require_existing: bool = True,
+    audit_action: str = "PERSON_DELETED",
+) -> Dict[str, Any]:
+    """
+    Deletes a person/user and all linked roster, location, geofence, attendance,
+    and verification records across SQLite (case-insensitive across ID/email aliases),
+    best-effort Supabase tables, and connected WebSocket clients.
+    """
+    clean_id = clean_id.strip()
+    now_str = datetime.utcnow().isoformat() + "Z"
+
+    person = query_one(
+        "SELECT * FROM persons WHERE LOWER(person_id) = LOWER(?) OR LOWER(employee_id) = LOWER(?) OR LOWER(email) = LOWER(?)",
+        (clean_id, clean_id, clean_id),
+    )
+    user = query_one(
+        "SELECT * FROM users WHERE LOWER(user_id) = LOWER(?) OR LOWER(id) = LOWER(?) OR LOWER(email) = LOWER(?)",
+        (clean_id, clean_id, clean_id),
+    )
+    profile = query_one(
+        "SELECT * FROM profiles WHERE LOWER(officer_id) = LOWER(?) OR LOWER(id) = LOWER(?) OR LOWER(email) = LOWER(?)",
+        (clean_id, clean_id, clean_id),
+    )
+    enrolled = query_one(
+        "SELECT * FROM enrolled_attendance_users WHERE LOWER(user_id) = LOWER(?)",
+        (clean_id,),
+    )
+
+    if require_existing and not (person or user or profile or enrolled):
+        raise HTTPException(status_code=404, detail=f"Person '{clean_id}' not found.")
+
+    raw_candidates = [
+        clean_id,
+        person.get("person_id") if person else None,
+        person.get("employee_id") if person else None,
+        person.get("email") if person else None,
+        user.get("user_id") if user else None,
+        user.get("id") if user else None,
+        user.get("email") if user else None,
+        profile.get("officer_id") if profile else None,
+        profile.get("id") if profile else None,
+        profile.get("email") if profile else None,
+        enrolled.get("user_id") if enrolled else None,
+    ]
+    candidates: List[str] = []
+    seen_lower = set()
+    for val in raw_candidates:
+        if val is not None:
+            s = str(val).strip()
+            if s and s.lower() not in seen_lower:
+                seen_lower.add(s.lower())
+                candidates.append(s)
+
+    lower_candidates = [c.lower() for c in candidates]
+    resolved_pid = (
+        (person.get("person_id") if person else None)
+        or (user.get("user_id") if user else None)
+        or (profile.get("officer_id") if profile else None)
+        or (enrolled.get("user_id") if enrolled else None)
+        or clean_id
+    )
+    full_name = (
+        (person.get("full_name") if person else None)
+        or (user.get("full_name") if user else None)
+        or (profile.get("full_name") if profile else None)
+        or (enrolled.get("name") if enrolled else None)
+        or clean_id
+    )
+
+    placeholders = ",".join(["?"] * len(lower_candidates))
+    l_tuple = tuple(lower_candidates)
+
+    # 1. Clean up roster tables
+    execute_commit(
+        f"DELETE FROM persons WHERE LOWER(person_id) IN ({placeholders}) OR LOWER(employee_id) IN ({placeholders}) OR LOWER(COALESCE(email,'')) IN ({placeholders})",
+        l_tuple * 3,
+    )
+    execute_commit(
+        f"DELETE FROM users WHERE LOWER(user_id) IN ({placeholders}) OR LOWER(id) IN ({placeholders}) OR LOWER(COALESCE(email,'')) IN ({placeholders})",
+        l_tuple * 3,
+    )
+    execute_commit(
+        f"DELETE FROM profiles WHERE LOWER(officer_id) IN ({placeholders}) OR LOWER(id) IN ({placeholders}) OR LOWER(COALESCE(email,'')) IN ({placeholders})",
+        l_tuple * 3,
+    )
+
+    # 2. Clean up linked geofences and assignments
+    geo_ids = [f"geo-{lc}" for lc in lower_candidates]
+    execute_commit(
+        f"DELETE FROM geofence_assignments WHERE LOWER(user_id) IN ({placeholders}) OR LOWER(COALESCE(officer_id,'')) IN ({placeholders})",
+        l_tuple * 2,
+    )
+    execute_commit(
+        f"DELETE FROM geofences WHERE LOWER(COALESCE(person_id,'')) IN ({placeholders}) OR LOWER(id) IN ({placeholders})",
+        l_tuple + tuple(geo_ids),
+    )
+
+    # 3. Clean up locations, attendance, and verification records
+    for table, cols in [
+        ("locations", ("user_id",)),
+        ("location_history", ("user_id",)),
+        ("enrolled_attendance_users", ("user_id",)),
+        ("attendance", ("user_id", "officer_id", "person_id")),
+        ("attendance_sessions", ("user_id",)),
+        ("attendance_events", ("user_id",)),
+        ("verification_logs", ("person_id",)),
+        ("verification_results", ("user_id", "officer_id")),
+    ]:
+        where_clause = " OR ".join(f"LOWER(COALESCE({c},'')) IN ({placeholders})" for c in cols)
+        try:
+            execute_commit(f"DELETE FROM {table} WHERE {where_clause}", l_tuple * len(cols))
+        except Exception as e:
+            logger.debug(f"Cascade delete notice on {table}: {e}")
+
+    # 4. Audit Log
+    execute_commit(
+        """INSERT INTO audit_logs (id, officer_id, officer_name, action, target, result, details, ip_address, created_at)
+           VALUES (?, 'SYS-ADMIN', 'Command Officer', ?, ?, 'SUCCESS', ?, '127.0.0.1', ?)""",
+        (
+            f"log-del-{uuid.uuid4().hex[:8]}",
+            audit_action,
+            resolved_pid,
+            f"Deleted person {full_name} ({resolved_pid}) and cleared linked geofences, locations, attendance & biometrics",
+            now_str,
+        ),
+    )
+
+    # 5. Supabase Cloud Sync (best effort via circuit-breaker helper)
+    from ..services.supabase_service import execute_supabase_delete
+
+    for cid in candidates:
+        execute_supabase_delete("persons", {"person_id": cid})
+        execute_supabase_delete("profiles", {"officer_id": cid})
+        execute_supabase_delete("users", {"user_id": cid})
+        execute_supabase_delete("geofences", {"person_id": cid})
+        execute_supabase_delete("geofence_assignments", {"user_id": cid})
+        execute_supabase_delete("enrolled_attendance_users", {"user_id": cid})
+
+    # 6. Broadcast WebSocket deletion events to Dashboard, Users, and Attendance views
+    payload = {
+        "person_id": resolved_pid,
+        "user_id": resolved_pid,
+        "id": resolved_pid,
+        "full_name": full_name,
+        "aliases": candidates,
+        "timestamp": now_str,
+    }
+    for evt_name in ("PERSON_DELETED", "USER_DELETED", "ATTENDANCE_USER_DELETED"):
+        await manager.broadcast({
+            "type": evt_name,
+            "event": evt_name,
+            "data": payload,
+        })
+
+    return {
+        "success": True,
+        "message": f"Person '{full_name}' ({resolved_pid}) and all linked activity records deleted successfully.",
+        "person_id": resolved_pid,
+        "aliases": candidates,
+    }
+
+
 @router.delete("/{person_id}")
 async def delete_person(person_id: str):
     """
     Deletes an enrolled person from the system along with their linked geofences,
-    biometrics, mobile credentials, and attendance mappings.
-    Broadcasts real-time PERSON_DELETED event.
+    locations, attendance, biometrics, and mobile credentials.
+    Broadcasts real-time PERSON_DELETED, USER_DELETED, and ATTENDANCE_USER_DELETED events.
     """
-    clean_id = person_id.strip()
-    now_str = datetime.utcnow().isoformat() + "Z"
-
-    # Check existence in persons or users/profiles
-    person = query_one(
-        "SELECT * FROM persons WHERE person_id = ? OR employee_id = ?",
-        (clean_id, clean_id)
-    )
-    user = query_one(
-        "SELECT * FROM users WHERE user_id = ? OR id = ?",
-        (clean_id, clean_id)
-    )
-    profile = query_one(
-        "SELECT * FROM profiles WHERE officer_id = ? OR id = ?",
-        (clean_id, clean_id)
-    )
-
-    if not person and not user and not profile:
-        raise HTTPException(status_code=404, detail=f"Person '{clean_id}' not found.")
-
-    resolved_pid = (person.get("person_id") if person else None) or (user.get("user_id") if user else None) or (profile.get("officer_id") if profile else None) or clean_id
-    full_name = (person.get("full_name") if person else None) or (user.get("full_name") if user else None) or (profile.get("full_name") if profile else None) or clean_id
-
-    # 1. Clean up from persons table
-    execute_commit("DELETE FROM persons WHERE person_id = ? OR employee_id = ?", (resolved_pid, resolved_pid))
-    if clean_id != resolved_pid:
-        execute_commit("DELETE FROM persons WHERE person_id = ? OR employee_id = ?", (clean_id, clean_id))
-
-    # 2. Clean up from legacy users and profiles
-    execute_commit("DELETE FROM users WHERE user_id = ? OR id = ?", (resolved_pid, resolved_pid))
-    execute_commit("DELETE FROM profiles WHERE officer_id = ? OR id = ?", (resolved_pid, resolved_pid))
-    if clean_id != resolved_pid:
-        execute_commit("DELETE FROM users WHERE user_id = ? OR id = ?", (clean_id, clean_id))
-        execute_commit("DELETE FROM profiles WHERE officer_id = ? OR id = ?", (clean_id, clean_id))
-
-    # 3. Clean up linked geofences and assignments
-    execute_commit("DELETE FROM geofence_assignments WHERE user_id = ? OR officer_id = ?", (resolved_pid, resolved_pid))
-    execute_commit("DELETE FROM geofences WHERE person_id = ? OR id = ?", (resolved_pid, f"geo-{resolved_pid.lower()}"))
-    if clean_id != resolved_pid:
-        execute_commit("DELETE FROM geofence_assignments WHERE user_id = ? OR officer_id = ?", (clean_id, clean_id))
-        execute_commit("DELETE FROM geofences WHERE person_id = ? OR id = ?", (clean_id, f"geo-{clean_id.lower()}"))
-
-    # 4. Clean up locations, attendance, and verification logs
-    execute_commit("DELETE FROM locations WHERE user_id = ?", (resolved_pid,))
-    execute_commit("DELETE FROM attendance WHERE user_id = ? OR person_id = ?", (resolved_pid, resolved_pid))
-    execute_commit("DELETE FROM verification_logs WHERE person_id = ?", (resolved_pid,))
-    execute_commit("DELETE FROM verification_results WHERE user_id = ? OR officer_id = ?", (resolved_pid, resolved_pid))
-    if clean_id != resolved_pid:
-        execute_commit("DELETE FROM locations WHERE user_id = ?", (clean_id,))
-        execute_commit("DELETE FROM attendance WHERE user_id = ? OR person_id = ?", (clean_id, clean_id))
-        execute_commit("DELETE FROM verification_logs WHERE person_id = ?", (clean_id,))
-        execute_commit("DELETE FROM verification_results WHERE user_id = ? OR officer_id = ?", (clean_id, clean_id))
-
-    # 5. Audit Log
-    execute_commit(
-        """INSERT INTO audit_logs (id, officer_id, officer_name, action, target, result, details, ip_address, created_at)
-           VALUES (?, 'SYS-ADMIN', 'Command Officer', 'PERSON_DELETED', ?, 'SUCCESS', ?, '127.0.0.1', ?)""",
-        (f"log-del-{uuid.uuid4().hex[:8]}", resolved_pid, f"Deleted person {full_name} ({resolved_pid}) and cleared linked geofences & biometrics", now_str)
-    )
-
-    # 6. Supabase Cloud Sync (best effort)
-    try:
-        from ..services.supabase_service import get_supabase_client
-        client = get_supabase_client()
-        if client:
-            client.table("persons").delete().eq("person_id", resolved_pid).execute()
-            client.table("profiles").delete().eq("officer_id", resolved_pid).execute()
-            client.table("users").delete().eq("user_id", resolved_pid).execute()
-            client.table("geofences").delete().eq("person_id", resolved_pid).execute()
-            client.table("geofence_assignments").delete().eq("user_id", resolved_pid).execute()
-    except Exception as e:
-        print(f"[Supabase Delete Sync Notice]: {e}")
-
-    # 7. Broadcast WebSocket Event
-    await manager.broadcast({
-        "type": "PERSON_DELETED",
-        "event": "PERSON_DELETED",
-        "data": {
-            "person_id": resolved_pid,
-            "full_name": full_name,
-            "timestamp": now_str
-        }
-    })
-
-    return {
-        "success": True,
-        "message": f"Person '{full_name}' ({resolved_pid}) and linked geofence records deleted successfully.",
-        "person_id": resolved_pid
-    }
+    return await cascade_delete_person_records(person_id, require_existing=True, audit_action="PERSON_DELETED")

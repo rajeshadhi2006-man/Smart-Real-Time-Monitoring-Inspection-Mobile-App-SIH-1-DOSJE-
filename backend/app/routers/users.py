@@ -456,32 +456,11 @@ def update_user(user_id: str, req: UserUpdateRequest):
     }
 
 @router.delete("/{user_id}")
-def delete_user(user_id: str):
-    """Deletes officer/person from roster and cleans up linked geofences."""
-    u_id = user_id.strip()
-    execute_commit("DELETE FROM persons WHERE person_id = ? OR employee_id = ?", (u_id, u_id))
-    execute_commit("DELETE FROM profiles WHERE id = ? OR officer_id = ?", (u_id, u_id))
-    execute_commit("DELETE FROM users WHERE id = ? OR user_id = ?", (u_id, u_id))
-    execute_commit("DELETE FROM locations WHERE user_id = ?", (u_id,))
-    execute_commit("DELETE FROM geofences WHERE person_id = ? OR id = ?", (u_id, f"geo-{u_id.lower()}"))
-    execute_commit("DELETE FROM geofence_assignments WHERE user_id = ? OR officer_id = ?", (u_id, u_id))
-    execute_commit("DELETE FROM attendance WHERE user_id = ? OR person_id = ?", (u_id, u_id))
-    execute_commit("DELETE FROM verification_logs WHERE person_id = ?", (u_id,))
-    execute_commit("DELETE FROM verification_results WHERE user_id = ? OR officer_id = ?", (u_id, u_id))
-
-    try:
-        from ..services.supabase_service import get_supabase_client
-        client = get_supabase_client()
-        if client:
-            client.table("persons").delete().eq("person_id", u_id).execute()
-            client.table("profiles").delete().eq("officer_id", u_id).execute()
-            client.table("users").delete().eq("user_id", u_id).execute()
-            client.table("geofences").delete().eq("person_id", u_id).execute()
-            client.table("geofence_assignments").delete().eq("user_id", u_id).execute()
-    except Exception as e:
-        print(f"[Supabase Delete Sync Notice]: {e}")
-
-    return {"success": True, "message": f"User {u_id} removed from roster and Supabase."}
+async def delete_user(user_id: str):
+    """Deletes officer/person from roster and cleans up all linked location, attendance, and geofence records."""
+    from .persons import cascade_delete_person_records
+    res = await cascade_delete_person_records(user_id, require_existing=False, audit_action="USER_DELETED")
+    return {"success": True, "message": res["message"], "user_id": res["person_id"]}
 
 class PingLocationPayload(BaseModel):
     latitude: Optional[float] = 11.016844

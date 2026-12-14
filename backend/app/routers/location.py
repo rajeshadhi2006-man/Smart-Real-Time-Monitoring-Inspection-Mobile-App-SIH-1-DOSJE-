@@ -416,15 +416,15 @@ def get_all_users_locations(history: bool = True, limit: int = 30):
             "updated_at": loc.get("updated_at"),
         })
 
-    # Include any remaining active hardware GPS locations (like device-live-primary)
+    # Include active hardware browser/device GPS sessions only (skip stale/orphaned deleted-user rows)
     for loc in locations:
         u_id = loc["user_id"]
-        if u_id not in seen_ids:
+        if u_id not in seen_ids and (u_id == "device-live-primary" or u_id.startswith("device-")):
             seen_ids.add(u_id)
             result.append({
                 "user_id": u_id,
                 "officer_id": u_id,
-                "full_name": "Active Device GPS Unit" if "device" in u_id or "primary" in u_id else f"Field Unit {u_id}",
+                "full_name": "Active Device GPS Unit",
                 "department": "Mobile Telemetry Unit",
                 "designation": "Hardware GNSS",
                 "role": "OFFICER",

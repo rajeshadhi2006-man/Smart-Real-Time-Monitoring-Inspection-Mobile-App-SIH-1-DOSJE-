@@ -317,15 +317,35 @@ export const MonitoringProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       } else if (event === 'PERSON_DELETED' || event === 'USER_DELETED') {
         const delId = data?.person_id || data?.id || data?.user_id;
-        if (delId) {
-          setUsers((prev) => prev.filter((u) => u.id !== delId && u.officer_id !== delId));
-          setGeofences((prev) => prev.filter((g) => g.person_id !== delId && g.id !== `geo-${delId.toLowerCase()}`));
+        const aliasSet = new Set<string>(
+          [delId, ...(Array.isArray(data?.aliases) ? data.aliases : [])]
+            .filter(Boolean)
+            .map((v: any) => String(v).toLowerCase())
+        );
+        if (aliasSet.size > 0) {
+          setUsers((prev) =>
+            prev.filter(
+              (u) =>
+                !aliasSet.has(String(u.id || '').toLowerCase()) &&
+                !aliasSet.has(String(u.officer_id || '').toLowerCase()) &&
+                !aliasSet.has(String(u.email || '').toLowerCase())
+            )
+          );
+          setGeofences((prev) =>
+            prev.filter(
+              (g) =>
+                !aliasSet.has(String(g.person_id || '').toLowerCase()) &&
+                !aliasSet.has(String(g.id || '').replace(/^geo-/i, '').toLowerCase())
+            )
+          );
           setRouteHistory((prev) => {
             const next = { ...prev };
-            delete next[delId];
+            Object.keys(next).forEach((k) => {
+              if (aliasSet.has(k.toLowerCase())) delete next[k];
+            });
             return next;
           });
-          if (selectedUserId === delId) {
+          if (selectedUserId && aliasSet.has(selectedUserId.toLowerCase())) {
             setSelectedUserId(null);
           }
         }

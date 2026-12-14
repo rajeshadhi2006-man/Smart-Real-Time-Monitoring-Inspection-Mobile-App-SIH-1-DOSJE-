@@ -200,7 +200,12 @@ export const Attendance: React.FC = () => {
 
         fetchLiveAttendance();
         fetchHistory();
-      } else if (msg.event === 'ATTENDANCE_USER_ENROLLED' || msg.event === 'ATTENDANCE_USER_DELETED') {
+      } else if (
+        msg.event === 'ATTENDANCE_USER_ENROLLED' ||
+        msg.event === 'ATTENDANCE_USER_DELETED' ||
+        msg.event === 'PERSON_DELETED' ||
+        msg.event === 'USER_DELETED'
+      ) {
         fetchLiveAttendance();
         fetchEnrolledDirectory();
       } else if (msg.event === 'ATTENDANCE_SESSION_DELETED' || msg.event === 'ATTENDANCE_HISTORY_CLEARED') {
